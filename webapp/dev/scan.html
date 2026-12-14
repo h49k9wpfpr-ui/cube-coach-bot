@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Сканер цветов — страница разработчика</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f4f5f8; --card: #fff; --text: #15171a; --hint: #6b717b;
+    --accent: #2f7cf6; --danger: #e0393e; --ok: #1f9d55; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0f1013; --card: #1b1d22; --text: #f1f2f4; --hint: #9298a2; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 12px; display: grid; gap: 12px; }
+  @media (min-width: 860px) { main { grid-template-columns: 440px 1fr; align-items: start; } }
+  h1 { font-size: 18px; margin: 4px 0 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--hint); margin: 0 0 8px; }
+  p { margin: 0; }
+  .stack { display: grid; gap: 12px; }
+  .card { background: var(--card); border-radius: 16px; padding: 12px; }
+  .muted { color: var(--hint); font-size: 13px; }
+  .faces { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+  .faces button { min-height: 44px; border-radius: 10px; border: 0; cursor: pointer; padding: 4px 0;
+    background: rgba(127,127,127,.14); color: var(--text); font: 600 13px/1.2 inherit; }
+  .faces button .dot { display: block; width: 16px; height: 16px; border-radius: 5px; margin: 0 auto 3px;
+    box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); }
+  .faces button.on { outline: 3px solid var(--accent); outline-offset: 1px; }
+  .faces button.done::after { content: " ✓"; color: var(--ok); }
+  .viewer { position: relative; width: 100%; aspect-ratio: 1; border-radius: 14px; overflow: hidden;
+    background: #111; }
+  .viewer video, .viewer canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .viewer canvas { object-fit: contain; }
+  .guide { position: absolute; left: 15%; top: 15%; width: 70%; height: 70%; display: grid;
+    grid-template-columns: repeat(3, 1fr); gap: 4%; pointer-events: none;
+    border: 2px solid rgba(255,255,255,.85); border-radius: 10px; padding: 3%;
+    box-shadow: 0 0 0 9999px rgba(0,0,0,.28); }
+  .guide i { border-radius: 8px; border: 3px solid rgba(255,255,255,.55); display: grid; place-items: center;
+    font: 700 13px/1 ui-monospace, Menlo, monospace; color: #fff; text-shadow: 0 1px 2px #000; }
+  .viewer .empty { position: absolute; inset: 0; display: grid; place-items: center; color: #c9ccd2;
+    text-align: center; padding: 24px; font-size: 14px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn { min-height: 44px; padding: 10px 14px; border-radius: 12px; border: 0; cursor: pointer;
+    font: 600 15px/1.2 inherit; background: rgba(127,127,127,.16); color: var(--text); }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn input { display: none; }
+  label.btn { display: inline-flex; align-items: center; }
+  .range { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--hint); }
+  .range input { flex: 1; }
+  #status { min-height: 1.4em; font-size: 14px; }
+  #status.error { color: var(--danger); }
+  .net { display: grid; grid-template-columns: repeat(12, 1fr); gap: 2px; max-width: 420px; }
+  .net i { aspect-ratio: 1; border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.25);
+    display: grid; place-items: center; font: 700 10px/1 ui-monospace, Menlo, monospace; color: rgba(0,0,0,.55); }
+  .net i.empty { background: rgba(127,127,127,.12); box-shadow: none; }
+  .net i.doubt { outline: 3px solid var(--danger); outline-offset: -1px; color: #000; }
+  .mono { font: 12px/1.4 ui-monospace, Menlo, monospace; word-break: break-all; color: var(--hint); }
+  .samples { display: grid; grid-template-columns: repeat(9, 1fr); gap: 3px; }
+  .samples i { aspect-ratio: 1; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.2); }
+</style>
+</head>
+<body>
+<main>
+  <div class="stack">
+    <h1>Сканер цветов кубика</h1>
+    <p class="muted">Страница разработчика. Всё считается на этом устройстве: снимки никуда не отправляются.</p>
+    <div class="faces" id="faces" role="tablist" aria-label="Грань"></div>
+    <p id="hold" class="muted"></p>
+    <div class="viewer" id="viewer">
+      <video id="video" playsinline muted autoplay hidden></video>
+      <canvas id="photo" hidden></canvas>
+      <div class="empty" id="empty">Включите камеру или загрузите фото грани.<br>Грань должна попасть в рамку.</div>
+      <div class="guide" id="guide" aria-hidden="true"></div>
+    </div>
+    <div class="range" id="photo-size" hidden>
+      <span>Рамка на фото</span><input type="range" min="30" max="100" value="70" id="photo-range" aria-label="Размер рамки на фото">
+    </div>
+    <div class="actions">
+      <button class="btn btn-primary" id="btn-camera" type="button">Включить камеру</button>
+      <button class="btn btn-primary" id="btn-capture" type="button" disabled>Снять грань</button>
+      <label class="btn">Загрузить фото<input type="file" accept="image/*" id="file"></label>
+      <button class="btn" id="btn-demo" type="button">Демо без кубика</button>
+      <button class="btn" id="btn-reset" type="button">Сбросить</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </div>
+  <div class="stack">
+    <div class="card">
+      <h2>Образцы текущей грани</h2>
+      <div class="samples" id="samples"></div>
+      <p class="mono" id="samples-text"></p>
+    </div>
+    <div class="card">
+      <h2>Развёртка</h2>
+      <div class="net" id="net"></div>
+      <p class="muted" style="margin-top:8px">Красная рамка — наклейка, в которой распознавание сомневается (уверенность ниже 0,3).</p>
+    </div>
+    <div class="card">
+      <h2>Итог</h2>
+      <p class="mono" id="result">Снимите все 6 граней или нажмите «Демо без кубика».</p>
+    </div>
+  </div>
+</main>
+<script type="module">
+import { startCamera, isCameraSupported, imageFileToImageData, elementRectInFrame } from '../js/scan/camera.js';
+import * as cd from '../js/scan/color-detect.js';
+import { FACES, randomState } from '../js/cube/model.js';
+import { COLOR_INFO } from '../js/cube/colors.js';
+
+// Порядок съёмки и как держать кубик (как в docs/SCREENS.md).
+const ORDER = [
+  { face: 'F', front: 'g', top: 'w', how: 'Зелёный центр к камере, белый сверху.' },
+  { face: 'R', front: 'r', top: 'w', how: 'Поверните кубик влево: красный к камере, белый сверху.' },
+  { face: 'B', front: 'b', top: 'w', how: 'Ещё раз влево: синий к камере, белый сверху.' },
+  { face: 'L', front: 'o', top: 'w', how: 'Ещё раз влево: оранжевый к камере, белый сверху.' },
+  { face: 'U', front: 'w', top: 'b', how: 'Зелёный снова к себе, наклоните верх к себе: белый к камере, синий сверху.' },
+  { face: 'D', front: 'y', top: 'g', how: 'Зелёный к себе, наклоните низ к себе: жёлтый к камере, зелёный сверху.' },
+];
+const $ = (id) => document.getElementById(id);
+const dev = {
+  cd, camera: null, current: 0, faces: {}, lastFrame: null, lastSamples: null, lastPreview: null,
+  result: null, demoTruth: null, ready: false,
+};
+window.scanDev = dev;
+
+function status(text, isError = false) {
+  $('status').textContent = text;
+  $('status').classList.toggle('error', isError);
+}
+
+function rgbCss(rgb) { return `rgb(${rgb.map((v) => Math.round(v)).join(',')})`; }
+
+function renderFaces() {
+  const box = $('faces');
+  box.textContent = '';
+  ORDER.forEach((o, k) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', String(k === dev.current));
+    b.className = (k === dev.current ? 'on ' : '') + (dev.faces[o.face] ? 'done' : '');
+    b.innerHTML = `<span class="dot" style="background:${COLOR_INFO[o.front].hex}"></span>${k + 1}`;
+    b.title = COLOR_INFO[o.front].m;
+    b.addEventListener('click', () => { dev.current = k; renderFaces(); });
+    box.append(b);
+  });
+  $('hold').textContent = `Грань ${dev.current + 1} из 6. ${ORDER[dev.current].how}`;
+}
+
+function renderGuide(preview) {
+  const g = $('guide');
+  if (g.children.length !== 9) {
+    g.textContent = '';
+    for (let k = 0; k < 9; k++) g.append(document.createElement('i'));
+  }
+  [...g.children].forEach((cell, k) => {
+    if (!preview) {
+      cell.style.borderColor = '';
+      cell.style.opacity = '';
+      cell.textContent = '';
+      cell.removeAttribute('data-color');
+      return;
+    }
+    const c = preview.colors[k];
+    cell.dataset.color = c;
+    cell.style.borderColor = COLOR_INFO[c].hex;
+    cell.style.opacity = String(0.45 + 0.55 * preview.confidence[k]);
+    cell.textContent = COLOR_INFO[c].label;
+  });
+}
+
+function renderSamples(samples) {
+  const box = $('samples');
+  box.textContent = '';
+  for (const s of samples || []) {
+    const i = document.createElement('i');
+    i.style.background = rgbCss(s);
+    box.append(i);
+  }
+  $('samples-text').textContent = samples ? samples.map((s) => s.join(',')).join(' · ') : '';
+}
+
+// Развёртка-крест: U над F; L F R B в ряд; D под F.
+const NET_POS = { U: [0, 3], L: [3, 0], F: [3, 3], R: [3, 6], B: [3, 9], D: [6, 3] };
+function renderNet() {
+  const net = $('net');
+  net.textContent = '';
+  const cells = Array.from({ length: 9 * 12 }, () => null);
+  for (const face of FACES) {
+    const [r0, c0] = NET_POS[face];
+    const fi = FACES.indexOf(face);
+    for (let k = 0; k < 9; k++) {
+      const i = fi * 9 + k;
+      cells[(r0 + Math.floor(k / 3)) * 12 + c0 + (k % 3)] = i;
+    }
+  }
+  for (const i of cells) {
+    const el = document.createElement('i');
+    if (i === null) { el.style.visibility = 'hidden'; net.append(el); continue; }
+    const face = FACES[Math.floor(i / 9)];
+    if (dev.result) {
+      const c = dev.result.state[i];
+      el.style.background = COLOR_INFO[c].hex;
+      el.textContent = COLOR_INFO[c].label;
+      if (dev.result.confidence[i] < 0.3) el.classList.add('doubt');
+      el.title = `уверенность ${dev.result.confidence[i]}`;
+    } else if (dev.faces[face]) {
+      el.style.background = rgbCss(dev.faces[face][i % 9]);
+    } else {
+      el.classList.add('empty');
+    }
+    el.dataset.i = i;
+    net.append(el);
+  }
+}
+
+function centerRefs(samples) {
+  // Калибровка превью по уже снятым центрам (центр грани однозначно называет её цвет)
+  // и по центру текущей грани: его цвет известен из подсказки, а свет — тот же.
+  const refs = {};
+  for (const o of ORDER) if (dev.faces[o.face]) refs[o.front] = dev.faces[o.face][4];
+  if (samples) refs[ORDER[dev.current].front] = samples[4];
+  return refs;
+}
+
+function storeFace(samples) {
+  const o = ORDER[dev.current];
+  dev.faces[o.face] = samples.map((s) => s.slice());
+  dev.result = null;
+  if (FACES.every((f) => dev.faces[f])) classifyAll();
+  else {
+    const next = ORDER.findIndex((x) => !dev.faces[x.face]);
+    dev.current = next >= 0 ? next : dev.current;
+  }
+  renderFaces();
+  renderNet();
+}
+
+function classifyAll() {
+  const samples54 = FACES.flatMap((f) => dev.faces[f]);
+  const t0 = performance.now();
+  dev.result = cd.classifyStickers(samples54);
+  const ms = performance.now() - t0;
+  const doubts = dev.result.confidence.filter((c) => c < 0.3).length;
+  let text = `${dev.result.state}\nбаланс белого: ${dev.result.whiteBalance}; детали сходятся: ${dev.result.pieces ? 'да' : 'нет'}; `
+    + `сомнительных наклеек: ${doubts}; ${ms.toFixed(1)} мс`;
+  if (dev.demoTruth) {
+    const wrong = [...dev.demoTruth].filter((c, i) => c !== dev.result.state[i]).length;
+    text += `\nдемо: ошибок ${wrong} из 54`;
+  }
+  $('result').textContent = text;
+  status('Все грани сняты. Проверьте развёртку: сомнительные наклейки обведены красным.');
+}
+
+// ---- Камера --------------------------------------------------------------
+let previewTimer = 0;
+let cameraAbort = null;
+
+function frameRect() {
+  return elementRectInFrame($('video'), $('guide'));
+}
+
+function previewTick() {
+  if (!dev.camera || !dev.camera.active) return;
+  try {
+    const frame = dev.camera.capture();
+    dev.lastFrame = frame;
+    const samples = cd.sampleFace(frame, frameRect());
+    dev.lastSamples = samples;
+    dev.lastPreview = cd.classifyFace(samples, centerRefs(samples));
+    renderGuide(dev.lastPreview);
+    renderSamples(samples);
+  } catch (err) {
+    if (err.code !== 'notReady') status(err.message, true);
+  }
+}
+
+async function toggleCamera() {
+  if (dev.camera && dev.camera.active) {
+    stopCamera();
+    status('Камера выключена.');
+    return;
+  }
+  if (!isCameraSupported()) {
+    status('Камера недоступна в этом браузере — загрузите фото.', true);
+    return;
+  }
+  $('btn-camera').disabled = true;
+  status('Включаем камеру…');
+  // iOS может не отдавать кадры скрытому <video>: показываем его заранее.
+  $('video').hidden = false;
+  cameraAbort = new AbortController();
+  try {
+    dev.camera = await startCamera($('video'), {
+      signal: cameraAbort.signal,
+      onEnded: (err) => { stopCamera(); status(err.message, true); },
+    });
+    $('guide').hidden = false;
+    $('photo').hidden = true;
+    $('photo-size').hidden = true;
+    $('empty').hidden = true;
+    $('btn-capture').disabled = false;
+    $('btn-camera').textContent = 'Выключить камеру';
+    status(`Камера включена (${dev.camera.width}×${dev.camera.height}). Наведите рамку на грань.`);
+    clearInterval(previewTimer);
+    previewTimer = setInterval(previewTick, 250);
+  } catch (err) {
+    if (!dev.camera || !dev.camera.active) $('video').hidden = true;
+    if (err.code !== 'aborted') status(err.message, true);
+  } finally {
+    $('btn-camera').disabled = false;
+  }
+}
+
+function stopCamera() {
+  if (cameraAbort) cameraAbort.abort();
+  cameraAbort = null;
+  clearInterval(previewTimer);
+  if (dev.camera) dev.camera.stop();
+  $('video').hidden = true;
+  $('btn-capture').disabled = true;
+  $('btn-camera').textContent = 'Включить камеру';
+  renderGuide(null);
+}
+
+function captureFace() {
+  if (!dev.camera || !dev.camera.active) return;
+  try {
+    const frame = dev.camera.capture();
+    dev.lastFrame = frame;
+    const samples = cd.sampleFace(frame, frameRect());
+    dev.lastSamples = samples;
+    const done = ORDER[dev.current];
+    storeFace(samples);
+    if (navigator.vibrate) navigator.vibrate(30);
+    if (!dev.result) status(`Грань ${COLOR_INFO[done.front].gen} центра снята. ${ORDER[dev.current].how}`);
+  } catch (err) {
+    status(err.message, true);
+  }
+}
+
+// ---- Фото ----------------------------------------------------------------
+let photoData = null;
+let photoStep = 0; // для какой грани (номер в ORDER) загружено фото
+
+function photoRect() {
+  const pct = Number($('photo-range').value) / 100;
+  const size = Math.min(photoData.width, photoData.height) * pct;
+  return { x: (photoData.width - size) / 2, y: (photoData.height - size) / 2, size };
+}
+
+function drawPhoto() {
+  const canvas = $('photo');
+  canvas.width = photoData.width;
+  canvas.height = photoData.height;
+  const ctx = canvas.getContext('2d');
+  ctx.putImageData(photoData, 0, 0);
+  const r = photoRect();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = Math.max(2, r.size / 150);
+  ctx.strokeRect(r.x, r.y, r.size, r.size);
+  for (let k = 1; k < 3; k++) {
+    ctx.beginPath();
+    ctx.moveTo(r.x + (r.size * k) / 3, r.y);
+    ctx.lineTo(r.x + (r.size * k) / 3, r.y + r.size);
+    ctx.moveTo(r.x, r.y + (r.size * k) / 3);
+    ctx.lineTo(r.x + r.size, r.y + (r.size * k) / 3);
+    ctx.stroke();
+  }
+  const samples = cd.sampleFace(photoData, r);
+  dev.lastSamples = samples;
+  const keep = dev.current;
+  dev.current = photoStep;
+  dev.lastPreview = cd.classifyFace(samples, centerRefs(samples));
+  dev.current = keep;
+  renderSamples(samples);
+}
+
+async function onFile(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  status('Открываем фото…');
+  try {
+    stopCamera();
+    photoData = await imageFileToImageData(file);
+    photoStep = dev.current;
+    dev.lastFrame = photoData;
+    $('photo').hidden = false;
+    $('photo-size').hidden = false;
+    $('empty').hidden = true;
+    $('guide').hidden = true;
+    drawPhoto();
+    const done = ORDER[dev.current];
+    storeFace(dev.lastSamples);
+    if (!dev.result) {
+      status(`Фото ${photoData.width}×${photoData.height}: грань ${COLOR_INFO[done.front].gen} центра записана `
+        + `(${dev.lastPreview.colors.map((c) => COLOR_INFO[c].label).join('')}). Если рамка не на кубике — `
+        + 'поправьте её размер ползунком.');
+    }
+  } catch (err) {
+    status(err.message, true);
+  }
+}
+
+// ---- Демо ----------------------------------------------------------------
+function demo() {
+  stopCamera();
+  const state = randomState(Math.random);
+  dev.demoTruth = state;
+  // Тёплый тусклый свет, лёгкий шум, по-разному освещённые грани.
+  const mult = [1.12, 1, 0.75].map((m) => m * 0.45);
+  for (let f = 0; f < 6; f++) {
+    const faceMul = 0.85 + Math.random() * 0.3;
+    dev.faces[FACES[f]] = [...state.slice(f * 9, f * 9 + 9)].map((c) => cd.PALETTE[c].map((v, k) => {
+      const lin = cd.srgbToLinear(v) * mult[k] * faceMul;
+      return Math.round(Math.min(255, Math.max(0, cd.linearToSrgb(lin) + (Math.random() - 0.5) * 8)));
+    }));
+  }
+  classifyAll();
+  renderFaces();
+  renderNet();
+  renderSamples(dev.faces[ORDER[dev.current].face]);
+}
+
+function reset() {
+  dev.faces = {};
+  dev.result = null;
+  dev.demoTruth = null;
+  dev.current = 0;
+  $('result').textContent = 'Снимите все 6 граней или нажмите «Демо без кубика».';
+  renderFaces();
+  renderNet();
+  renderSamples(null);
+  status('Начнём сначала.');
+}
+
+$('btn-camera').addEventListener('click', toggleCamera);
+$('btn-capture').addEventListener('click', captureFace);
+$('file').addEventListener('change', onFile);
+$('photo-range').addEventListener('input', () => {
+  if (!photoData) return;
+  drawPhoto();
+  // Рамку поправили — перезаписываем грань этого фото.
+  dev.current = photoStep;
+  storeFace(dev.lastSamples);
+});
+$('btn-demo').addEventListener('click', demo);
+$('btn-reset').addEventListener('click', reset);
+window.addEventListener('pagehide', stopCamera);
+
+renderFaces();
+renderGuide(null);
+renderNet();
+if (!isCameraSupported()) status('Камера недоступна (нужна страница https:// или localhost) — можно загрузить фото.');
+dev.ready = true;
+</script>
+</body>
+</html>

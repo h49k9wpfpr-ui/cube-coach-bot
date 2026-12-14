@@ -81,8 +81,10 @@ prefix}`, `pieceName(colors)` → «бело-красное ребро», `compo
 validateState(state) → { ok, errors: [{ code, message, facelets: number[] }] }
 identifyPieces(state) → { corners: [{slot, piece, twist}], edges: [{slot, piece, flip}] }
 ```
-Коды: `format`, `centers`, `count`, `piece-impossible`, `piece-duplicate`, `piece-mirror`,
-`twist`, `flip`, `parity`. Если есть `format`/`count`/`centers` — возвращаются только они
+Коды (`ERROR_CODES`): `format`, `centers`, `count`, `face-rotated` (одна грань введена
+повёрнутой — одна ошибка с подсветкой всей грани), `face-mirrored` (грань введена зеркально),
+`piece-impossible`, `piece-duplicate`, `piece-mirror` (при отражении всех граней сразу —
+одна ошибка без подсветки), `twist`, `flip`, `parity`. `colorCounts(state)` → `{w, y, r, o, g, b}`. Если есть `format`/`count`/`centers` — возвращаются только они
 (дальше проверять бессмысленно). `message` — понятный новичку русский текст с советом,
 что проверить; `facelets` — какие наклейки подсветить. Цветовая схема берётся из центров
 (кубики с нестандартной схемой тоже поддерживаются). Корректность детали определяется
@@ -126,8 +128,11 @@ initFast()                 // строит таблицы (синхронно, �
 isFastReady() → boolean
 solveFast(state, { maxLength = 22, timeoutMs = 4000 } = {}) → string[]  // только грани
 ```
-`fast-client.js`: `solveFastAsync(state) → Promise<string[]>` через модульный Web Worker
-(`solver-fast.worker.js`), запасной вариант — в основном потоке.
+Ошибка ввода — `Error` с русским текстом (`FAST_INPUT_ERROR`) и `err.code` (`piece-mirror` и др.);
+внутренний сбой — «Не получилось найти решение. Попробуйте ещё раз.».
+`fast-client.js`: `solveFastAsync(state, {maxLength, timeoutMs, improveMs}) → Promise<string[]>`
+через модульный Web Worker (`solver-fast.worker.js`), запасной вариант — в основном потоке;
+`warmUpFast()` — заранее построить таблицы (~0,3 с на компьютере); `fastClientStats()`.
 
 ## 3D-кубик: `webapp/js/render/cube3d.js`
 
@@ -138,6 +143,9 @@ new Cube3D(container, { state, interactive = true, labels = false, view, speed =
 signal}) → Promise; stop(); setSpeed(ms); highlight(indices); clearHighlight();
 setLabels(on); setView({rx, ry}); resetView(); showArrow(move | null); destroy()
 ```
+`playMoves` вызывает `onMove(i, move)` в момент реального начала хода и возвращает число
+сделанных ходов. Корень `.c3d` квадратный через CSS; `touch-action: none` — только у
+интерактивного кубика (над демонстрационными страница прокручивается).
 Чистый CSS 3D (без WebGL и библиотек). Наклейки окрашиваются по `state`; во время анимации
 крутится слой, после — состояние перерисовывается. Стрелка `showArrow` показывает,
 куда повернуть слой. `prefers-reduced-motion` — без анимации. Стили компонента — внутри
@@ -156,11 +164,21 @@ setState(s); setHighlight(indices, kind = 'error' | 'focus'); setLabels(on); des
 rgbToLab(rgb) → [L, a, b]; deltaE(lab1, lab2) → number
 sampleFace(imageData, rect = {x, y, size}) → [[r,g,b] × 9]
 classifyFace(samples9, refs?) → { colors: string[9], confidence: number[9] }
-classifyStickers(samples54) → { state, confidence: number[54] }   // ровно по 9 каждого цвета
-startCamera(video, { facingMode = 'environment' }) → Promise<{ stop(), capture() → ImageData }>
+classifyStickers(samples54, {pieces = true}) → { state, confidence: number[54], pieces, whiteBalance }
+    // ровно по 9 каждого цвета; confidence < 0,3 — «проверьте эту наклейку»;
+    // pieces = false — цвета не сложились в настоящие детали (часто грань снята повёрнутой)
+refsFromCenters(samples54, state) → refs для classifyFace
+startCamera(video, { facingMode = 'environment', onEnded, signal }) →
+    Promise<{ stop(), capture() → ImageData, width, height }>   // ошибки — CameraError с .code и
+                                                                // русским .message (CAMERA_MESSAGES)
+elementRectInFrame(video, element) → {x, y, size} — рамка-подсказка в координатах кадра
 isCameraSupported() → boolean
 imageFileToImageData(file, maxSize = 900) → Promise<ImageData>
 ```
+Уроки (`content/lessons.js`): `LESSONS`, `LESSON_BY_ID`, `NOTATION` (описание каждого хода
+словами, включая `x2 y2 z2 M2`), `TIPS`, `GLOSSARY`, `trackHighlight(highlight, moves)` →
+кадры подсветки по ходу примера (чтобы подсветка двигалась вместе с деталью).
+
 Порядок съёмки граней и как держать кубик — в экране сканирования: U (белый, зелёный к
 себе… см. экран), образцы передаются в порядке наклеек модели.
 
@@ -172,6 +190,10 @@ imageFileToImageData(file, maxSize = 900) → Promise<ImageData>
 `getMe`, хранится только в `data/config.json` (права 600, в .gitignore) и никогда не
 отдаётся браузеру и не пишется в логи. Сервер слушает только 127.0.0.1, проверяет Host и
 Origin, POST принимает только JSON с заголовком `X-Cube-Coach: 1`.
+
+`GET /api/status` → `{configured, running, bot, webAppUrl, tokenHint, lastError, warning,
+tokenRejected}`. Если Telegram не принял адрес Mini App, бот отвечает без кнопки, а на странице
+настройки — понятное предупреждение.
 
 Бот: long polling (`getUpdates`), команды `/start` (кнопка «Открыть тренажёр» — web_app),
 `/help`, `/scramble`; кнопка меню чата → Mini App. Ошибки 401/409 — понятное сообщение на

@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Cube Coach — подключение бота</title>
+  <link rel="icon" href="/setup/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/setup/setup.css">
+  <script type="module" src="/setup/setup.js"></script>
+</head>
+<body>
+  <main id="main" class="wrap">
+    <header class="hero">
+      <img class="logo" src="/setup/icon.svg" alt="" width="56" height="56">
+      <div>
+        <h1>Cube Coach</h1>
+        <p class="lead">Подключим вашего Telegram-бота — тренера по кубику Рубика. Это займёт пару минут.</p>
+      </div>
+    </header>
+
+    <section class="card status" id="status" data-state="loading" aria-labelledby="status-title">
+      <div class="status-head">
+        <h2 id="status-title" class="h2" tabindex="-1">Состояние бота</h2>
+        <span class="pill" id="status-pill"><span class="dot" aria-hidden="true"></span><span id="status-label">Загружаю…</span></span>
+      </div>
+      <p id="status-text" class="status-text">Узнаю, что с ботом…</p>
+
+      <div id="status-bot" class="bot-line" hidden>
+        <span class="avatar" id="bot-avatar" aria-hidden="true"></span>
+        <div class="bot-names">
+          <strong id="bot-name"></strong>
+          <span id="bot-username" class="muted"></span>
+        </div>
+        <a id="bot-link" class="btn btn-primary" href="https://t.me/" target="_blank" rel="noopener noreferrer">Открыть бота в&nbsp;Telegram</a>
+      </div>
+
+      <dl class="facts" id="status-facts" hidden>
+        <div class="fact"><dt>Токен</dt><dd id="fact-token"></dd></div>
+        <div class="fact"><dt>Mini App</dt><dd id="fact-app"></dd></div>
+      </dl>
+
+      <div id="status-error" class="alert alert-error" hidden></div>
+      <div id="status-warning" class="alert alert-warn" hidden></div>
+
+      <div class="actions" id="status-actions">
+        <button type="button" class="btn btn-primary" id="btn-start" hidden>Запустить</button>
+        <button type="button" class="btn btn-secondary" id="btn-stop" hidden>Остановить</button>
+        <button type="button" class="btn btn-secondary" id="btn-webhook" hidden>Отключить webhook</button>
+        <button type="button" class="btn btn-secondary" id="btn-replace" hidden>Заменить токен</button>
+        <button type="button" class="btn btn-secondary" id="btn-edit-url" hidden>Изменить адрес Mini App</button>
+        <button type="button" class="btn btn-ghost btn-danger" id="btn-forget" hidden>Забыть токен</button>
+      </div>
+      <p class="sr-only" id="status-announce" role="status" aria-live="polite"></p>
+    </section>
+
+    <noscript>
+      <section class="card"><p class="alert alert-error">Для этой страницы нужен JavaScript. Включите его в настройках браузера и обновите страницу.</p></section>
+    </noscript>
+
+    <form id="setup-form" class="card form" novalidate aria-labelledby="form-title">
+      <h2 id="form-title" class="h2" tabindex="-1">Подключение бота</h2>
+      <p class="muted" id="form-intro">Три шага. Ничего платить и устанавливать не нужно.</p>
+
+      <ol class="steps">
+        <li class="step" id="step-1">
+          <span class="step-num" aria-hidden="true">1</span>
+          <div class="step-body">
+            <h3>Создайте бота</h3>
+            <p>Откройте в Telegram <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">@BotFather</a> — это официальный помощник Telegram для создания ботов.</p>
+            <ol class="mini">
+              <li>Отправьте ему команду <code>/newbot</code>.</li>
+              <li>Придумайте имя — его увидят в чате, например «Мой тренер по кубику».</li>
+              <li>Придумайте адрес латиницей, который заканчивается на <code>bot</code>, например <code>my_cube_coach_bot</code>.</li>
+              <li>В ответ придёт токен — длинная строка вида <code>123456789:AA…</code>. Скопируйте её.</li>
+            </ol>
+            <a class="btn btn-secondary btn-small" href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">Открыть @BotFather</a>
+          </div>
+        </li>
+
+        <li class="step" id="step-2">
+          <span class="step-num" aria-hidden="true">2</span>
+          <div class="step-body">
+            <h3><label for="token">Вставьте токен</label></h3>
+            <p class="muted" id="token-help">Формат: <code>123456789:AA…</code> — цифры, двоеточие и длинный набор латинских букв и цифр.</p>
+            <div class="field">
+              <!-- Не type="password": иначе браузер предложит сохранить токен в менеджере паролей
+                   (и унесёт его в облако). Точки рисует CSS; где он не умеет — setup.js включит password. -->
+              <!-- Без name: если скрипт не загрузился, обычная отправка формы не унесёт токен в адрес
+                   страницы (а с ним — в историю браузера). Значения читает только setup.js. -->
+              <input id="token" type="text" class="is-masked" placeholder="123456789:AA…"
+                     autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                     data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other"
+                     aria-describedby="token-help token-msg">
+              <button type="button" class="field-btn" id="toggle-token" aria-pressed="false" aria-controls="token">Показать</button>
+            </div>
+            <div class="paste-row">
+              <button type="button" class="btn btn-secondary btn-small" id="paste-token">Вставить</button>
+              <span class="muted small" id="paste-hint">или щёлкните в поле и нажмите Ctrl+V</span>
+            </div>
+            <p class="field-msg" id="token-msg" aria-live="polite"></p>
+          </div>
+        </li>
+
+        <li class="step" id="step-3">
+          <span class="step-num" aria-hidden="true">3</span>
+          <div class="step-body">
+            <h3><label for="webapp-url">Ссылка на Mini App</label> <span class="optional">— можно позже</span></h3>
+            <p id="url-help">Mini App — это сам тренажёр, который открывается внутри Telegram. Telegram открывает такие приложения только по адресу <code>https://</code>, чтобы всё шло по защищённому соединению. Подойдёт бесплатный GitHub Pages: <code>https://&lt;имя&gt;.github.io/cube-coach-bot/</code></p>
+            <input id="webapp-url" type="url" inputmode="url"
+                   placeholder="https://имя.github.io/cube-coach-bot/"
+                   autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                   aria-describedby="url-help url-msg url-note">
+            <p class="field-msg" id="url-msg" aria-live="polite"></p>
+            <p class="muted small" id="url-note">Без ссылки бот всё равно будет отвечать, но кнопки тренажёра в Telegram не будет. Посмотреть тренажёр на этом компьютере: <a id="local-app" href="/app/" target="_blank" rel="noopener noreferrer">http://127.0.0.1:8787/app/</a></p>
+          </div>
+        </li>
+      </ol>
+
+      <div class="alert alert-error" id="form-error" role="alert" hidden></div>
+
+      <div class="submit-row">
+        <button type="submit" class="btn btn-primary btn-big" id="submit">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="submit-label">Проверить и запустить</span>
+        </button>
+        <button type="button" class="btn btn-ghost" id="cancel-edit" hidden>Отмена</button>
+      </div>
+    </form>
+
+    <footer class="foot">
+      <p><span aria-hidden="true">🔒</span> Токен хранится только на этом компьютере (файл <code>data/config.json</code>) и отправляется только в Telegram.</p>
+      <p>Бот отвечает, пока открыто окно терминала с Cube Coach. Эту страницу можно закрыть.</p>
+    </footer>
+  </main>
+
+  <dialog id="forget-dialog" aria-labelledby="forget-title" aria-describedby="forget-text">
+    <form method="dialog">
+      <h2 id="forget-title" class="h2">Забыть токен?</h2>
+      <p id="forget-text">Бот остановится, а токен удалится с этого компьютера. Сам бот в Telegram останется — чтобы подключить его снова, вставьте токен ещё раз.</p>
+      <div class="actions dialog-actions">
+        <button value="cancel" class="btn btn-secondary" autofocus>Отмена</button>
+        <button value="confirm" class="btn btn-danger-solid">Забыть токен</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

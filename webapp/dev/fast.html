@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Проверка: короткое решение</title>
+  <style>
+    body { font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; margin: 16px; }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    .muted { opacity: .7; font-size: 13px; }
+    ol { padding-left: 22px; }
+    li { margin: 8px 0; }
+    code { font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; word-break: break-word; }
+    .ok { color: #0a8a3a; }
+    .bad { color: #c62828; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h1>Короткое решение — проверка</h1>
+  <p class="muted">Служебная страница: решает несколько случайных кубиков через Web Worker
+    и проверяет, что решения собирают кубик. Параметры: <code>?n=5&amp;seed=2026&amp;improve=300&amp;noworker=1</code>,
+    <code>?fake=throw</code> (Worker не создаётся), <code>?fake=classic</code> (браузер без модульных Worker).</p>
+  <p id="status">Готовлю таблицы…</p>
+  <ol id="list"></ol>
+  <script type="module">
+    const params = new URLSearchParams(location.search);
+    // Режим без Worker — проверка запасного пути в основном потоке.
+    if (params.has('noworker')) window.Worker = undefined;
+    // Поломки Worker, которые бывают в настоящих браузерах.
+    const RealWorker = window.Worker;
+    if (params.get('fake') === 'throw') {
+      // Конструктор бросает исключение (запрет политикой безопасности, очень старый браузер).
+      window.Worker = class { constructor() { throw new Error('Worker запрещён'); } };
+    } else if (params.get('fake') === 'classic' && RealWorker) {
+      // Браузер не понимает {type: 'module'} и грузит обычный скрипт: import в нём — ошибка.
+      window.Worker = class extends RealWorker { constructor(url) { super(url); } };
+    }
+
+    const movesWord = (n) => {
+      const d = n % 10, h = n % 100;
+      if (d === 1 && h !== 11) return 'ход';
+      if (d >= 2 && d <= 4 && (h < 12 || h > 14)) return 'хода';
+      return 'ходов';
+    };
+
+    const out = { done: false, error: null, warmMs: 0, results: [], parallel: [], invalidError: null, invalidCode: null, maxGapMs: 0, stats: null };
+    window.__fast = out;
+    const statusEl = document.getElementById('status');
+    const listEl = document.getElementById('list');
+
+    try {
+      const model = await import('../js/cube/model.js');
+      const { solveFastAsync, warmUpFast, fastClientStats } = await import('../js/cube/fast-client.js');
+      const n = Math.max(1, Math.min(50, Number(params.get('n')) || 5));
+      const rng = model.mulberry32(Number(params.get('seed')) || 2026);
+      // ?improve=300 — дольше искать решение короче (заметнее, занят ли основной поток).
+      const improve = Number(params.get('improve'));
+      const opts = params.has('improve') && improve >= 0 ? { improveMs: improve } : {};
+
+      const t0 = performance.now();
+      await warmUpFast();
+      out.warmMs = Math.round(performance.now() - t0);
+      statusEl.textContent = `Таблицы готовы за ${out.warmMs} мс. Решаю…`;
+
+      // Пока идёт решение, основной поток должен оставаться свободным (интерфейс не подвисает):
+      // меряем самый большой перерыв между тиками таймера.
+      let lastTick = performance.now();
+      const ticker = setInterval(() => {
+        const t = performance.now();
+        out.maxGapMs = Math.max(out.maxGapMs, Math.round(t - lastTick));
+        lastTick = t;
+      }, 10);
+
+      const rotations = ['', 'x', 'y2', "z'", "x y", "x2 z"];
+      for (let i = 0; i < n; i++) {
+        const scramble = model.randomScramble(25, rng);
+        // Кубик держат как угодно: часть примеров повёрнута целиком.
+        const rot = rotations[i % rotations.length];
+        const state = model.applyMoves(model.applyMoves(model.SOLVED, scramble), rot);
+        const t = performance.now();
+        const moves = await solveFastAsync(state, opts);
+        const ms = Math.round(performance.now() - t);
+        const solved = model.isSolved(model.applyMoves(state, moves));
+        out.results.push({ scramble: scramble.join(' '), rotation: rot, moves, length: moves.length, solved, ms });
+        const li = document.createElement('li');
+        li.innerHTML = `<span class="${solved ? 'ok' : 'bad'}">${solved ? 'собран' : 'НЕ собран'}</span>
+          — ${moves.length} ${movesWord(moves.length)}, ${ms} мс<br><code></code>`;
+        li.querySelector('code').textContent = moves.join(' ');
+        listEl.append(li);
+      }
+
+      // Несколько заданий сразу: каждый ответ должен прийти к своему кубику.
+      const batch = [0, 1, 2].map(() => model.applyMoves(model.SOLVED, model.randomScramble(25, rng)));
+      const answers = await Promise.all(batch.map((s) => solveFastAsync(s, opts)));
+      out.parallel = answers.map((moves, k) => ({ length: moves.length, solved: model.isSolved(model.applyMoves(batch[k], moves)) }));
+      clearInterval(ticker);
+
+      try {
+        await solveFastAsync('w'.repeat(54));
+      } catch (err) {
+        out.invalidError = err.message;
+        out.invalidCode = err.code || null;
+      }
+
+      out.stats = fastClientStats();
+      const allSolved = out.results.every((r) => r.solved) && out.parallel.every((r) => r.solved);
+      statusEl.textContent = `${allSolved ? 'Все кубики собраны' : 'Есть ошибки'} · режим: ${out.stats.mode === 'worker' ? 'Web Worker' : 'основной поток'}`;
+    } catch (err) {
+      out.error = String((err && err.stack) || err);
+      statusEl.textContent = 'Ошибка: ' + ((err && err.message) || err);
+      statusEl.className = 'bad';
+    } finally {
+      out.done = true;
+    }
+  </script>
+</body>
+</html>
