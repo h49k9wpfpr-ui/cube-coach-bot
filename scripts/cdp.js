@@ -91,6 +91,33 @@ class Page {
     await this.send('Log.enable');
   }
 
+  /**
+   * Подменить скрипт Telegram (https://telegram.org/js/telegram-web-app.js) офлайн:
+   * scriptText — код имитации (scripts/fake-telegram.js) или '' — «обычный браузер без Telegram».
+   * Вызывать до open().
+   */
+  async interceptTelegram(scriptText = '') {
+    this.telegramScript = scriptText;
+    if (this.fetchEnabled) return;
+    this.fetchEnabled = true;
+    this.listeners.push((msg) => {
+      if (msg.method !== 'Fetch.requestPaused') return;
+      const body = Buffer.from(this.telegramScript || '', 'utf8').toString('base64');
+      this.send('Fetch.fulfillRequest', {
+        requestId: msg.params.requestId,
+        responseCode: 200,
+        responseHeaders: [{ name: 'Content-Type', value: 'text/javascript; charset=utf-8' }],
+        body,
+      }).catch(() => {});
+    });
+    await this.send('Fetch.enable', { patterns: [{ urlPattern: '*telegram-web-app.js*', requestStage: 'Request' }] });
+  }
+
+  /** Эмулировать светлую или тёмную тему системы. */
+  async colorScheme(scheme) {
+    await this.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+  }
+
   /** Открыть URL с заданным размером окна; mobile — эмуляция телефона (тач, DPR 2). */
   async open(url, { width = 390, height = 844, mobile = true, dpr = 2 } = {}) {
     await this.send('Emulation.setDeviceMetricsOverride', {
