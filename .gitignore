@@ -1,0 +1,12 @@
+# Секреты и локальные данные бота
+data/
+.env
+.env.*
+*.log
+# Системное
+.DS_Store
+node_modules/
+# Артефакты проверок
+test-results/
+playwright-report/
+.tmp/
