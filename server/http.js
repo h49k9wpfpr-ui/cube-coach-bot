@@ -6,11 +6,14 @@ import http from 'node:http';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WEBAPP_DIR } from './config.js';
+import { WEBAPP_DIR, suggestWebAppUrl } from './config.js';
 import { silentLog } from './log.js';
 
 export const SETUP_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'setup');
 export const MAX_BODY_BYTES = 16 * 1024;
+
+/** Подсказка адреса Mini App (GitHub Pages по origin); считается один раз. */
+let suggested;
 
 export const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -177,7 +180,12 @@ async function handleApi(req, res, pathname, { manager, port, log }) {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return sendJson(res, 405, { ok: false, error: 'Метод не поддерживается.' }, { Allow: 'GET' });
     }
-    return sendJson(res, 200, await manager.getStatus());
+    const status = await manager.getStatus();
+    if (!status.webAppUrl) {
+      if (suggested === undefined) suggested = suggestWebAppUrl();
+      if (suggested) status.suggestedWebAppUrl = suggested;
+    }
+    return sendJson(res, 200, status);
   }
   const action = API_ACTIONS[pathname];
   if (!action) return sendJson(res, 404, { ok: false, error: 'Нет такого адреса.' });

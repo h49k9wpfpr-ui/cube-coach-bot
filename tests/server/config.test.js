@@ -97,8 +97,8 @@ test('папка данных — относительно кода, а не т�
   assert.equal(resolveDataDir({ CUBE_COACH_DATA_DIR: '/tmp/x' }), path.resolve('/tmp/x'));
 });
 
-test('порт: по умолчанию 8787, из переменной, неверные значения → null', () => {
-  assert.equal(resolvePort({}), 8787);
+test('порт: по умолчанию 8877, из переменной, неверные значения → null', () => {
+  assert.equal(resolvePort({}), 8877);
   assert.equal(resolvePort({ CUBE_COACH_PORT: '8794' }), 8794);
   assert.equal(resolvePort({ CUBE_COACH_PORT: '0' }), 0);
   assert.equal(resolvePort({ CUBE_COACH_PORT: 'abc' }), null);

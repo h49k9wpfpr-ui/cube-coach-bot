@@ -47,9 +47,14 @@ step(`Синтаксис ${jsFiles.length} JS-файлов`, () => {
 
 step('Относительные импорты указывают на существующие файлы', () => {
   let ok = true;
-  const re = /(?:import|export)\s[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]|import\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g;
+  // Только настоящие инструкции: начало строки, без комментариев. В проверках браузера
+  // import('./…') внутри page.eval — это код страницы, а не модуль Node, его не считаем.
+  const re = /^[ \t]*(?:import|export)\s[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]|(?<![\w.$])import\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/gm;
   for (const f of jsFiles) {
-    const src = readFileSync(f, 'utf8');
+    let src = readFileSync(f, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^[ \t]*\/\/.*$/gm, '');
+    if (f.includes(`${path.sep}tests${path.sep}browser${path.sep}`)) src = src.replace(/import\(/g, 'import_(');
     let m;
     while ((m = re.exec(src))) {
       const spec = m[1] || m[2];

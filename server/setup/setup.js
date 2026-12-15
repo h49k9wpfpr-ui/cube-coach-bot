@@ -356,7 +356,12 @@ function renderStatus(s) {
     el.formIntro.textContent = 'Три шага. Ничего платить и устанавливать не нужно.';
     el.token.placeholder = '123456789:AA…';
   }
-  if (!urlDirty && document.activeElement !== el.url) el.url.value = s.webAppUrl || '';
+  if (!urlDirty && document.activeElement !== el.url) {
+    el.url.value = s.webAppUrl || s.suggestedWebAppUrl || '';
+    if (!s.webAppUrl && s.suggestedWebAppUrl) {
+      setMsg(el.urlMsg, el.url, 'Подставили адрес вашего GitHub Pages — проверьте и оставьте как есть.', 'ok');
+    }
+  }
 
   if (state !== lastState) {
     const who = username ? ` @${username}` : '';

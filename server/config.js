@@ -1,7 +1,7 @@
 // Настройки бота: data/config.json (права 600, папка 700). Здесь и только здесь
 // хранится токен. Запись атомарная: временный файл → fsync → rename.
 
-import { promises as fs, constants as FS } from 'node:fs';
+import { promises as fs, constants as FS, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 export const PROJECT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_DATA_DIR = path.join(PROJECT_DIR, 'data');
 export const WEBAPP_DIR = path.join(PROJECT_DIR, 'webapp');
-export const DEFAULT_PORT = 8787;
+export const DEFAULT_PORT = 8877;
 
 export const TOKEN_RE = /^\d{5,12}:[A-Za-z0-9_-]{30,64}$/;
 /** То же, но внутри большого текста (например, всё сообщение @BotFather). */
@@ -129,6 +129,28 @@ function cleanBot(bot) {
  * save({ token, webAppUrl, bot }) → сохранённый объект
  * forget() → удалить файл (нет файла — не ошибка)
  */
+/**
+ * Подсказка адреса Mini App на GitHub Pages по адресу репозитория origin из .git/config:
+ * https://github.com/<владелец>/<репо>(.git) или git@github.com:<владелец>/<репо>.git →
+ * https://<владелец>.github.io/<репо>/. Нет репозитория или он не на GitHub — null.
+ */
+export function suggestWebAppUrl(projectDir = PROJECT_DIR) {
+  let text;
+  try {
+    text = readFileSync(path.join(projectDir, '.git', 'config'), 'utf8');
+  } catch {
+    return null;
+  }
+  const section = text.split(/^\[/m).find((part) => /^remote "origin"\]/.test(part));
+  if (!section) return null;
+  const m = section.match(/^\s*url\s*=\s*(\S+)/m);
+  if (!m) return null;
+  const found = m[1].match(/github\.com[/:]([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
+  if (!found) return null;
+  const [, owner, repo] = found;
+  return `https://${owner.toLowerCase()}.github.io/${repo}/`;
+}
+
 export function createConfigStore(dataDir = resolveDataDir()) {
   const dir = path.resolve(dataDir);
   const file = path.join(dir, CONFIG_NAME);
