@@ -6,6 +6,15 @@ import { getSettings } from './storage.js';
 import { Cube3D } from '../render/cube3d.js';
 import { SOLVED, applyMoves, invertMove, isRotation } from '../cube/model.js';
 
+/** Плавная прокрутка — только если в системе не включено «Уменьшение движения». */
+function smoothOrAuto() {
+  try {
+    return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  } catch {
+    return 'smooth';
+  }
+}
+
 /** Длительность четверти оборота с учётом настройки скорости. */
 export function moveDuration() {
   const s = getSettings();
@@ -13,13 +22,18 @@ export function moveDuration() {
   return Math.round(300 / Math.min(3, Math.max(0.3, speed)));
 }
 
-/** Создать 3D-кубик в обёртке .cube-stage с учётом настроек (подписи цветов). */
-export function createCube(parent, { state = SOLVED, size = '', interactive = true, onStickerTap, view } = {}) {
+/**
+ * Создать 3D-кубик в обёртке .cube-stage с учётом настроек (подписи цветов).
+ * touchAction — см. Cube3D ('pan-y' — кубик в прокручиваемом тексте).
+ */
+export function createCube(parent, {
+  state = SOLVED, size = '', interactive = true, onStickerTap, view, touchAction,
+} = {}) {
   const stage = h('div', { class: `cube-stage ${size}`.trim() });
   parent.appendChild(stage);
   const s = getSettings();
   const cube = new Cube3D(stage, {
-    state, interactive, labels: Boolean(s.labels), speed: moveDuration(), onStickerTap, view,
+    state, interactive, labels: Boolean(s.labels), speed: moveDuration(), onStickerTap, view, touchAction,
   });
   return { stage, cube };
 }
@@ -34,17 +48,25 @@ export function moveChip(move, extra = {}) {
  *   const p = new CubePlayer(el, { start, moves, onStep, onFinish });
  *   p.load({ start, moves, highlight }); await p.next(); p.play(); p.pause();
  * index — сколько ходов уже сделано (0…moves.length).
+ * Опции: start, moves, size, view, touchAction (см. Cube3D), interactive (вращение пальцем),
+ * arrows (undefined — по настройке), showStrip, showControls, highlight,
+ * chipsInteractive (по умолчанию true): фишки ленты — переход к ходу касанием и Enter/пробелом,
+ * с tabindex; false — фишки только показывают ходы (без tabindex и обработчиков).
+ * onStep(index, player) — после каждого изменения index и ОДИН РАЗ ещё в конструкторе (index 0,
+ * экран может ещё не дорисоваться — проверяйте, что нужные элементы уже есть);
+ * onFinish() — когда последний ход сыгран.
  */
 export class CubePlayer {
   constructor(container, opts = {}) {
     this.opts = {
-      start: SOLVED, moves: [], size: '', showStrip: true, showControls: true,
+      start: SOLVED, moves: [], size: '', showStrip: true, showControls: true, chipsInteractive: true,
       interactive: true, arrows: undefined, onStep: null, onFinish: null, ...opts,
     };
     this.root = h('div', { class: 'player stack-sm' });
     container.appendChild(this.root);
     const { cube, stage } = createCube(this.root, {
       state: this.opts.start, size: this.opts.size, interactive: this.opts.interactive, view: this.opts.view,
+      touchAction: this.opts.touchAction,
     });
     this.cube = cube;
     this.stage = stage;
@@ -92,9 +114,17 @@ export class CubePlayer {
     this.cube.setState(start);
     if (highlight && highlight.length) this.cube.highlight(highlight);
     else this.cube.clearHighlight();
+    const active = this.opts.chipsInteractive !== false;
     this.strip.replaceChildren(...this.list.map((m, i) => moveChip(m, {
-      role: 'listitem', tabindex: '0', 'aria-label': `Ход ${i + 1}: ${m}`,
-      onclick: () => this.goTo(i + 1),
+      role: 'listitem', 'aria-label': `Ход ${i + 1}: ${m}`,
+      tabindex: active ? '0' : null,
+      onclick: active ? () => this.goTo(i + 1) : null,
+      onkeydown: active ? (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+        e.preventDefault();
+        e.stopPropagation(); // пробел на фишке — переход к ходу, а не клавиша экрана
+        this.goTo(i + 1);
+      } : null,
     })));
     this._sync();
   }
@@ -109,7 +139,7 @@ export class CubePlayer {
     if (cur && this.opts.showStrip) {
       const s = this.strip;
       const left = cur.offsetLeft - s.clientWidth / 2 + cur.clientWidth / 2;
-      s.scrollTo({ left, behavior: 'smooth' });
+      s.scrollTo({ left, behavior: smoothOrAuto() });
     }
     if (this.btnPrev) {
       this.btnPrev.disabled = this.index === 0;

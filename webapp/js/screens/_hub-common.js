@@ -1,8 +1,7 @@
 // Общее для экранов «Главная», «Настройки» и «Тренировка»: стили и маленькие помощники.
 // Модуль ничего не делает при импорте: стиль вставляется вызовом ensureHubStyle().
 
-import { get, getProgress } from '../core/storage.js';
-import { toast, icon } from '../core/ui.js';
+import { get, getProgress, normaliseProgress } from '../core/storage.js';
 
 /** Цвета — только переменные темы, чтобы светлая и тёмная тема Telegram выглядели верно. */
 const CSS = `
@@ -47,7 +46,7 @@ const CSS = `
 .home-resume-title { font-weight: 700; font-size: 16px; }
 .home-resume-sub { font-size: 14px; color: var(--hint); }
 .home-resume-bar { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
-.home-resume-bar .progress { height: 6px; background: color-mix(in srgb, var(--hint) 28%, transparent); }
+.home-resume-bar .progress { height: 6px; }
 .home-resume-count { flex: 0 0 auto; font-size: 13px; color: var(--hint); font-variant-numeric: tabular-nums; }
 .home-resume-end { color: var(--hint); flex: 0 0 auto; }
 
@@ -101,17 +100,14 @@ const CSS = `
 .settings-look-sub { font-size: 14px; color: var(--hint); line-height: 1.35; }
 .settings-replay { margin-left: -8px; min-height: 44px; }
 .settings-speed.segmented { display: grid; grid-template-columns: 1fr 1fr; }
-.settings-speed.segmented button { min-height: 44px; padding: 4px 6px; line-height: 1.2; color: var(--text); opacity: 0.75; }
-.settings-speed.segmented button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); opacity: 1; }
+.settings-speed.segmented button { min-height: 44px; padding: 4px 6px; line-height: 1.2; }
+.settings-speed.segmented button:not([aria-pressed="true"]) { color: var(--text); opacity: 0.75; }
 @media (min-width: 480px) {
   .settings-speed.segmented { grid-template-columns: repeat(4, 1fr); }
 }
 .settings-list .list-item { min-height: 60px; }
 .settings-letter { font-weight: 800; font-size: 18px; color: var(--accent); }
 .settings-list .list-sub { line-height: 1.35; margin-top: 2px; }
-.settings-off { cursor: default; }
-.settings-off .list-title, .settings-off .switch { opacity: 0.5; }
-.settings-off .switch input { cursor: not-allowed; }
 .settings-data { display: flex; flex-direction: column; gap: 12px; }
 .settings-rows { display: flex; flex-direction: column; }
 .settings-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 7px 0; }
@@ -135,7 +131,8 @@ const CSS = `
 /* ---------- Тренировка ---------- */
 .train-intro { margin: 4px 2px 0; color: var(--hint); font-size: 15px; }
 .train-stage { align-items: flex-start; padding-top: 12px; padding-bottom: 12px; }
-.train-stage .list-icon { margin-top: 2px; background: color-mix(in srgb, var(--accent) 18%, var(--accent-text)); }
+/* Фон плитки — общий для всех .list-icon (--accent-soft): в тёмной теме плитка тёмная, как в «Уроках». */
+.train-stage .list-icon { margin-top: 2px; }
 .train-stage .list-end { align-self: center; }
 .train-stage-title { font-weight: 700; display: block; }
 .train-stage .list-sub { display: block; }
@@ -177,24 +174,17 @@ export function getTimes() {
   return Array.isArray(list) ? list.filter(isTimeEntry) : [];
 }
 
-const isPlainObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const count = (v) => {
   const n = Math.floor(Number(v));
   return Number.isFinite(n) && n > 0 ? n : 0;
 };
 
 /**
- * Прогресс, который можно спокойно читать: что бы ни лежало в хранилище (старая версия,
- * повреждённая запись из облака), lessons и practice — объекты, счётчики — целые ≥ 0.
+ * Прогресс, который можно спокойно читать (getProgress() уже приводит его к надёжной форме:
+ * lessons и practice — объекты, счётчики — целые ≥ 0).
  */
 export function readProgress() {
-  let p;
-  try { p = getProgress(); } catch { p = {}; }
-  const lessons = isPlainObject(p && p.lessons) ? p.lessons : {};
-  const rawPractice = isPlainObject(p && p.practice) ? p.practice : {};
-  const practice = {};
-  for (const [k, v] of Object.entries(rawPractice)) practice[k] = count(v);
-  return { lessons, practice, solves: count(p && p.solves), guided: count(p && p.guided) };
+  try { return getProgress(); } catch { return normaliseProgress({}); }
 }
 
 /** Пройден ли урок (как isLessonDone в storage.js, но без падения на странных данных). */
@@ -211,26 +201,6 @@ export function practiceCount(progress, stageId) {
 /** Всего тренировок этапов. */
 export function practiceTotal(progress) {
   return Object.values(progress.practice).reduce((s, n) => s + count(n), 0);
-}
-
-/**
- * Короткое сообщение внизу. Обёртка над toast(): у общего .toast (left: 50% + сдвиг) ширина
- * по содержимому ограничена половиной экрана, и короткая фраза рвётся на две строки.
- */
-export function hubToast(text, ms) {
-  toast(text, ms);
-  const els = document.querySelectorAll('.toast');
-  const el = els[els.length - 1];
-  if (el) el.style.width = 'max-content';
-}
-
-/**
- * В обычном браузере (без Telegram) своя кнопка «Назад» в шапке пустая — без значка её не видно.
- * Добавляем стрелку один раз; в Telegram кнопка скрыта стилями и не мешает.
- */
-export function ensureTopbarBackIcon() {
-  const back = document.getElementById('topbar-back');
-  if (back && !back.querySelector('svg')) back.appendChild(icon('prev'));
 }
 
 /** Лучшее время в мс (без DNF, с учётом +2) или null, если засчитанных сборок нет. */

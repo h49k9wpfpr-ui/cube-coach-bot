@@ -1,11 +1,14 @@
-// Таймер (/timer) по правилам WCA: скрамбл из 20 ходов (с показом на кубике), огромное
+// Таймер (/timer) по правилам WCA: формула для перемешивания (скрамбл) из 20 ходов
+// (с показом на кубике; в интерфейсе — «формула», без жаргона), огромное
 // время; удержание → красный → через 0,35 с зелёный → отпустить = старт; любое касание
 // или клавиша = стоп (на компьютере — пробел). Осмотр 15 с (если включён): +2 после 15 с,
 // DNF после 17 с. После сборки — OK / +2 / DNF / Удалить; статистика (лучшее, среднее из 5
 // и 12, среднее всех, число сборок) и история. Пока идёт время, экран не гаснет (Wake Lock).
 
-import { h, mount, icon, toast, celebrate, switchRow, plural } from '../core/ui.js';
-import { haptic, confirmDialog, setClosingConfirmation, setBackButton } from '../core/telegram.js';
+import {
+  h, mount, icon, toast, celebrate, switchRow, plural, hasOpenSheet,
+} from '../core/ui.js';
+import { haptic, confirmDialog, setClosingConfirmation } from '../core/telegram.js';
 import { get, set, onChange, getSettings, setSetting } from '../core/storage.js';
 import { createCube } from '../core/widgets.js';
 import { CubeNet } from '../render/net.js';
@@ -108,15 +111,15 @@ export default {
     const root = h('div', { class: 'trn-screen tmr' });
     mount(el, root);
 
-    const scrambleEl = h('div', { class: 'tmr-scramble', 'data-role': 'scramble', 'aria-label': 'Скрамбл' });
-    root.appendChild(h('section', { class: 'card stack-sm', 'aria-label': 'Скрамбл' },
+    const scrambleEl = h('div', { class: 'tmr-scramble', 'data-role': 'scramble', 'aria-label': 'Формула для перемешивания' });
+    root.appendChild(h('section', { class: 'card stack-sm', 'aria-label': 'Формула для перемешивания' },
       h('div', { class: 'tmr-scramble-head' },
-        h('span', { class: 'trn-label' }, 'Скрамбл'),
+        h('span', { class: 'trn-label' }, 'Формула'),
         h('button', {
           class: 'btn btn-ghost trn-btn', type: 'button', 'data-act': 'new-scramble', onclick: () => newScramble(true),
-        }, icon('refresh'), 'Новый скрамбл')),
+        }, icon('refresh'), 'Другая формула')),
       scrambleEl,
-      h('p', { class: 'tiny muted', style: { margin: 0 } }, 'Держите кубик белым центром вверх, зелёным к\u00a0себе.'),
+      h('p', { class: 'tiny muted', style: { margin: 0 } }, 'Возьмите собранный кубик белым центром вверх, зелёным к\u00a0себе, и сделайте эти ходы по порядку.'),
       h('button', {
         class: 'btn btn-secondary btn-block', type: 'button', 'data-act': 'show-scramble', onclick: () => showScrambleSheet(),
       }, icon('cube'), 'Показать на кубике')));
@@ -176,7 +179,7 @@ export default {
     // ---------- отрисовка ----------
     function renderScramble() {
       scrambleEl.replaceChildren(...scramble.map((m) => h('span', {}, m)));
-      scrambleEl.setAttribute('aria-label', `Скрамбл: ${scramble.join(' ')}`);
+      scrambleEl.setAttribute('aria-label', `Формула для перемешивания: ${scramble.join(' ')}`);
     }
 
     function idleStatus() {
@@ -307,7 +310,7 @@ export default {
     function renderHistory() {
       if (!times.length) {
         mount(historyEl, h('div', { class: 'card-flat empty', style: { padding: '20px 16px' }, 'data-empty': 'history' },
-          h('p', { style: { margin: 0 } }, 'Пока пусто. Каждая сборка сохранится здесь вместе со скрамблом.')));
+          h('p', { style: { margin: 0 } }, 'Пока пусто. Каждая сборка сохранится здесь вместе с формулой, по которой мешали кубик.')));
         return;
       }
       const shown = times.slice(-HISTORY_SHOWN).reverse();
@@ -362,7 +365,9 @@ export default {
       const wasLast = times.length && times[times.length - 1].at === at;
       save(removeTime(times, at));
       if (wasLast && phase === 'idle') {
-        display = { text: '0.00', badges: [] };
+        // Как при запуске экрана: на табло — время новой последней сборки (или 0.00).
+        const last = times[times.length - 1];
+        display = { text: last ? formatResult(last) : '0.00', badges: [] };
         renderPad();
       }
       renderData();
@@ -375,7 +380,7 @@ export default {
       renderScramble();
       if (byUser) {
         haptic.light();
-        toast('Новый скрамбл готов');
+        toast('Новая формула готова');
       }
     }
 
@@ -426,7 +431,8 @@ export default {
     function guardBack(on) {
       if (on === backGuard || destroyed || !ctx.isActive()) return;
       backGuard = on;
-      setBackButton(true, on ? onTimerBack : () => ctx.back());
+      // Своё действие «Назад» (Telegram и кнопка в шапке) или обычное для экрана.
+      ctx.setBackHandler(on ? onTimerBack : null);
     }
 
     // ---------- полный экран ----------
@@ -732,7 +738,7 @@ export default {
         return;
       }
       if (e.code !== 'Space' && e.key !== ' ') return;
-      if (document.querySelector('.sheet-backdrop') || textTarget(e.target)) return;
+      if (hasOpenSheet() || textTarget(e.target)) return;
       e.preventDefault();
       if (e.repeat) return;
       if (phase === 'idle') {
@@ -751,7 +757,7 @@ export default {
         return;
       }
       if (e.code !== 'Space' && e.key !== ' ') return;
-      if (document.querySelector('.sheet-backdrop') || textTarget(e.target)) return;
+      if (hasOpenSheet() || textTarget(e.target)) return;
       e.preventDefault();
       if (phase === 'idle' && spaceTap) {
         spaceTap = false;
@@ -816,7 +822,7 @@ export default {
         net = new CubeNet(netHolder, { state, labels: Boolean(getSettings().labels) });
         return box;
       }, {
-        label: 'Скрамбл на кубике',
+        label: 'Формула на кубике',
         onClose: () => {
           try { if (cube) cube.destroy(); } catch { /* ignore */ }
           try { if (net) net.destroy(); } catch { /* ignore */ }
@@ -844,8 +850,8 @@ export default {
             h('p', { class: 'muted small', style: { margin: 0 } }, t.ms === 0 && t.penalty === 'DNF'
               ? `${dateText(t.at, true)} · время осмотра вышло`
               : `${dateText(t.at, true)}${t.penalty === '+2' ? ` · без штрафа ${formatMs(t.ms)}` : ''}`),
-            h('div', { class: 'trn-label' }, 'Скрамбл'),
-            h('div', { class: 'tmr-sheet-scramble' }, typeof t.scramble === 'string' && t.scramble.trim() ? t.scramble : 'не сохранился'),
+            h('div', { class: 'trn-label' }, 'Формула для перемешивания'),
+            h('div', { class: 'tmr-sheet-scramble' }, typeof t.scramble === 'string' && t.scramble.trim() ? t.scramble : 'не сохранилась'),
             h('div', { class: 'trn-label' }, 'Штраф'),
             h('div', { class: 'tmr-pen', style: { gridTemplateColumns: 'repeat(3, 1fr)' }, role: 'group', 'aria-label': 'Штраф' },
               ...penaltyButtons(t, fill)),
@@ -865,7 +871,7 @@ export default {
       sheets.open((close) => h('div', { class: 'stack' },
         h('div', { class: 'h2' }, 'Как пользоваться таймером'),
         h('ol', { class: 'small', style: { margin: 0, paddingLeft: '20px', display: 'grid', gap: '6px' } },
-          h('li', {}, 'Перемешайте собранный кубик по скрамблу: белый центр сверху, зелёный к себе.'),
+          h('li', {}, 'Перемешайте собранный кубик по формуле вверху экрана: белый центр сверху, зелёный к себе.'),
           h('li', {}, 'Если осмотр включён — коснитесь таймера: есть 15 секунд, чтобы рассмотреть кубик.'),
           h('li', {}, 'Удерживайте экран: цифры станут красными, потом зелёными. Отпустите — время пошло.'),
           h('li', {}, 'Собрали — коснитесь экрана в любом месте (на компьютере — любая клавиша).')),

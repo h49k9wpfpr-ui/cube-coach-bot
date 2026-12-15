@@ -136,7 +136,7 @@ async function main() {
         return out;
       })()`);
       check(errs.security === 'denied' && errs.unknown === 'failed', 'toCameraError: ' + errs.security + ', ' + errs.unknown);
-      check(errs.denied === 'denied: Нет доступа к камере. Разрешите доступ в настройках или загрузите фото.', 'NotAllowedError: ' + errs.denied);
+      check(errs.denied === 'denied: Нет доступа к камере. Разрешите камеру для Telegram в настройках телефона и попробуйте снова — или загрузите фото.', 'NotAllowedError: ' + errs.denied);
       check(errs.notFound === 'notFound: Камера не найдена — можно загрузить фото.', 'NotFoundError: ' + errs.notFound);
       check(errs.busy.startsWith('busy: '), 'NotReadableError: ' + errs.busy);
       check(errs.retry.calls === 2 && errs.retry.w > 0 && errs.retry.active, 'повтор после OverconstrainedError: ' + JSON.stringify(errs.retry));

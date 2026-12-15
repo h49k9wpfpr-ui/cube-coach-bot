@@ -1,21 +1,21 @@
 // Шпаргалка (/algs): все формулы метода по этапам (название, крупная формула, когда
-// применять, как запомнить, «Показать» — лист с 3D-демонстрацией, которая приходит к
-// собранному кубику жёлтым вверх), расшифровка нотации и словарик.
+// применять, как запомнить, «Показать» — лист с 3D-демонстрацией: она начинается так, как
+// сказано в «Когда», и приходит к собранному кубику жёлтым вверх), расшифровка нотации и словарик.
 // ?section=notation|glossary — сразу прокрутить к разделу.
 
 import { h, mount, icon, sheet } from '../core/ui.js';
-import { haptic, setBackButton } from '../core/telegram.js';
+import { haptic } from '../core/telegram.js';
 import { SOLVED, isRotation } from '../cube/model.js';
 import { ALGORITHMS } from '../content/algorithms.js';
 import { NOTATION, GLOSSARY } from '../content/lessons.js';
 import { STAGES } from '../cube/solver-beginner.js';
 import {
-  ensureStyle, algCardParts, algDemoStart, createAlgPlayer, formulaChips, lessonForStage, reducedMotion,
-  guardedNavigate,
+  ensureStyle, algCardParts, algDemo, algDemoTrack, createAlgPlayer, viewToggle, formulaChips, lessonForStage,
+  reducedMotion, guardedNavigate,
 } from './_learn-shared.js';
 
-/** Этапы метода по порядку (без «как держать»), с номером шага. */
-const METHOD_STAGES = STAGES.filter((s) => s.id !== 'orient').map((s, i) => ({ ...s, step: i + 1 }));
+/** Этапы метода по порядку (без «как держать»), с номером: «Этап 3 · Белые углы». */
+const METHOD_STAGES = STAGES.filter((s) => s.id !== 'orient').map((s, i) => ({ ...s, number: i + 1 }));
 
 const NOTATION_GROUPS = [
   { title: 'Грани', test: (m) => /^[RLUDFB]/.test(m) },
@@ -31,18 +31,25 @@ export default {
     let openSheet = null; // { close }
     const go = guardedNavigate(ctx);
 
-    /** Лист с демонстрацией: кубик проигрывает ходы и приходит к цели. */
-    const showDemo = ({ title, subtitle, start, moves, note }) => {
+    /**
+     * Лист с демонстрацией: кубик проигрывает ходы и приходит к цели. Для формулы — demo
+     * (algDemo): начало по её «Когда», повторы и ходы после неё; иначе — start и moves.
+     */
+    const showDemo = ({ title, subtitle, start, moves, demo = null, note }) => {
       if (openSheet) openSheet.close();
       haptic.light();
-      // После закрытия фокус возвращается на кнопку, которая открыла лист (для клавиатуры
-      // и экранного диктора — чтобы не начинать страницу сначала).
-      const opener = document.activeElement;
+      // ui.sheet() сам: «Назад» (Telegram и в шапке) и Escape закрывают лист, касание фона в
+      // первые мгновения (второе касание двойного «Показать») не закрывает, а после закрытия
+      // фокус возвращается на кнопку, которая открыла лист.
       let player = null;
       let timer = 0;
       const chips = formulaChips(moves);
+      const track = demo ? algDemoTrack(demo, chips) : null;
+      // «Повтор 1 из 2» и «Затем U» — сразу за фишками формулы, в той же строке, если хватает
+      // места: на невысоком экране лист помещается целиком, вместе с «Готово».
+      if (track && track.el) chips.el.appendChild(track.el);
       const s = sheet((close) => {
-        const box = h('div', { class: 'algs-sheet' },
+        const box = h('div', { class: `algs-sheet${track && track.el ? ' has-plan' : ''}` },
           h('div', { class: 'algs-sheet-head' },
             h('div', {},
               h('h2', { class: 'h2' }, title),
@@ -54,12 +61,19 @@ export default {
           chips.el);
         const slot = h('div', { class: 'algs-sheet-player' });
         box.appendChild(slot);
-        player = createAlgPlayer(slot, { start, moves: chips.moves, chips, size: '' });
+        player = createAlgPlayer(slot, {
+          start: demo ? demo.start : start, moves: demo ? demo.moves : chips.moves, chips, track, size: '',
+        });
+        // «Посмотреть сзади» — в одной строке с «Готово», чтобы лист не стал выше экрана.
+        const toggle = demo && demo.view ? viewToggle(demo.view) : null;
+        if (toggle) toggle.attach(player);
         if (note) box.appendChild(h('p', { class: 'algs-sheet-note' }, note));
-        box.appendChild(h('button', {
-          class: 'btn btn-secondary btn-block', type: 'button', dataset: { act: 'sheet-done' },
-          onclick: () => { haptic.light(); close(); },
-        }, 'Готово'));
+        box.appendChild(h('div', { class: 'algs-sheet-foot' },
+          toggle ? toggle.el : null,
+          h('button', {
+            class: 'btn btn-secondary btn-block', type: 'button', dataset: { act: 'sheet-done' },
+            onclick: () => { haptic.light(); close(); },
+          }, 'Готово')));
         return box;
       }, {
         label: title,
@@ -68,29 +82,10 @@ export default {
           if (player) player.destroy();
           player = null;
           if (openSheet === s) openSheet = null;
-          // Кнопка «Назад» Telegram снова ведёт назад по экранам.
-          if (ctx.isActive()) {
-            setBackButton(true, ctx.back);
-            if (opener && opener !== document.body && opener.isConnected && typeof opener.focus === 'function') {
-              opener.focus({ preventScroll: true });
-            }
-          }
         },
       });
       s.el.dataset.sheet = 'algs-demo';
-      // Второе касание двойного нажатия «Показать» попадает на затемнённый фон над листом —
-      // лист не должен тут же закрыться. Обработчик фона из ui.sheet() стоит на том же
-      // элементе; наш, с захватом, срабатывает раньше и гасит такой клик.
-      const openedAt = performance.now();
-      const backdrop = s.el.parentElement;
-      if (backdrop) {
-        backdrop.addEventListener('click', (e) => {
-          if (e.target === backdrop && performance.now() - openedAt < 500) e.stopImmediatePropagation();
-        }, true);
-      }
       openSheet = s;
-      // Пока лист открыт, «Назад» в Telegram закрывает лист, а не уходит с экрана.
-      setBackButton(true, () => s.close());
       // Сам запускаем, только если человек ещё не начал листать ходы.
       if (!reducedMotion()) timer = setTimeout(() => { if (player && player.index === 0 && !player.playing) player.play(); }, 450);
     };
@@ -106,7 +101,7 @@ export default {
       }, icon('book'), 'Урок') : null);
       const headId = `algs-st-${stage.id}`;
       const head = h('div', { class: 'algs-stage-head' },
-        h('h2', { class: 'section-title', id: headId }, `Шаг ${stage.step} · ${stage.title}`));
+        h('h2', { class: 'section-title', id: headId }, `Этап ${stage.number} · ${stage.title}`));
       if (!algs.length) {
         return h('section', { class: 'section algs-stage', 'aria-labelledby': headId, dataset: { stage: stage.id } },
           head,
@@ -121,13 +116,16 @@ export default {
           h('div', { class: 'algs-actions' },
             h('button', {
               class: 'btn btn-secondary', type: 'button', dataset: { act: 'show', alg: alg.id },
-              onclick: () => showDemo({
-                title: alg.name,
-                subtitle: `Шаг ${stage.step} · ${stage.title}`,
-                start: algDemoStart(alg),
-                moves: alg.moves,
-                note: 'В конце кубик собран, жёлтый сверху.',
-              }),
+              onclick: () => {
+                const demo = algDemo(alg);
+                showDemo({
+                  title: alg.name,
+                  subtitle: `Этап ${stage.number} · ${stage.title}`,
+                  moves: alg.moves,
+                  demo,
+                  note: demo.note || 'В конце кубик собран, жёлтый сверху.',
+                });
+              },
             }, icon('play'), 'Показать'),
             lessonBtn()));
       });

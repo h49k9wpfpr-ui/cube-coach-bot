@@ -1,7 +1,11 @@
 // Свободный виртуальный кубик (/play): панель ходов, «Перемешать» (быстрая анимация),
 // «Отменить», «Собрать заново», история ходов и «Помочь собрать» — переход в помощник
 // с этим кубиком. Собрал сам после перемешивания — праздник и засчитанная сборка.
-// Положение кубика сохраняется на устройстве (ключ 'playCube', без облака).
+// Положение кубика сохраняется на устройстве (ключ 'playCube', без облака). Помощник довёл
+// сборку этого кубика до конца ('solveSession' finished, source 'virtual', тот же state) —
+// здесь кубик тоже собран (помощник сам засчитал сборку).
+// /play?scramble=1 («Ещё раз на виртуальном кубике» в финале помощника): собранный кубик
+// сразу перемешивается — повтор в одно касание; начатый (не собранный) кубик не трогаем.
 
 import { h, mount, icon, toast, celebrate } from '../core/ui.js';
 import { haptic, confirmDialog } from '../core/telegram.js';
@@ -30,6 +34,13 @@ function realCube(state) {
   }
 }
 
+/** Помощник собрал именно этот виртуальный кубик до конца? */
+function solvedByHelper(state) {
+  const s = get('solveSession', null);
+  return Boolean(s && typeof s === 'object' && s.finished === true && s.source === 'virtual'
+    && typeof state === 'string' && s.state === state && !isSolved(state));
+}
+
 function loadSaved(session) {
   const cand = session.play || get('playCube', null);
   if (!cand || typeof cand !== 'object' || !realCube(cand.state) || !Array.isArray(cand.history)) return null;
@@ -50,7 +61,16 @@ export default {
     const go = navOnce(ctx);
     let destroyed = false;
 
-    const data = loadSaved(ctx.session) || { state: SOLVED, history: [], scrambled: false, scramble: [] };
+    let data = loadSaved(ctx.session) || { state: SOLVED, history: [], scrambled: false, scramble: [] };
+    // Вернулись из помощника, который собрал этот кубик: показываем собранный, а не прежний
+    // перемешанный (иначе «Помочь собрать» ответил бы «этот кубик вы уже собрали»).
+    let helped = solvedByHelper(data.state);
+    if (helped) data = { state: SOLVED, history: [], scrambled: false, scramble: [] };
+    // Адрес без ?scramble: перезагрузка или «Назад» сюда не перемешают кубик ещё раз.
+    const scrambleNow = ctx.query.scramble === '1';
+    if (scrambleNow) {
+      try { history.replaceState(null, '', '#/play'); } catch { /* ignore */ }
+    }
     let scrambling = null; // { stop }
     let justSolved = false;
     let confirming = false; // открыт вопрос «точно?» — повторные нажатия не задают его снова
@@ -122,7 +142,10 @@ export default {
           : solved
             ? h('span', { class: 'badge success', 'data-status': 'solved' }, icon('check', 14), 'Кубик собран')
             : h('span', { class: 'badge warn', 'data-status': 'mixed' }, 'Кубик перемешан'),
-        h('span', { class: 'ply-status-text' }, busy ? '' : solved ? 'Перемешайте и соберите' : 'Соберите сами или попросите помощь'));
+        h('span', { class: 'ply-status-text', 'data-role': 'status-text' }, busy ? ''
+          : solved
+            ? (helped ? 'Собран вместе с помощником. Теперь перемешайте и попробуйте сами' : 'Перемешайте и соберите')
+            : 'Соберите сами или попросите помощь'));
 
       const n = countMoves(data.history);
       countEl.replaceChildren(h('span', { class: 'muted' }, 'Ходов: '), String(n));
@@ -191,6 +214,7 @@ export default {
     function userMove(m) {
       if (scrambling || destroyed) return;
       justSolved = false;
+      helped = false;
       data.history.push(m);
       const fast = driver.pending >= 2 ? 110 : undefined;
       driver.move(m, fast).then(afterAnimation);
@@ -206,6 +230,7 @@ export default {
       }
       haptic.light();
       justSolved = false;
+      helped = false;
       const m = data.history.pop();
       const fast = driver.pending >= 2 ? 110 : undefined;
       driver.move(invertMove(m), fast).then(afterAnimation);
@@ -224,6 +249,7 @@ export default {
         if (!ok || destroyed || scrambling) return;
       }
       justSolved = false;
+      helped = false;
       const moves = randomScramble(SCRAMBLE_LEN);
       // Формулу показываем, только если мешали собранный кубик: её можно повторить на своём.
       const fromSolved = isSolved(driver.state);
@@ -271,6 +297,7 @@ export default {
       data.scramble = [];
       data.scrambled = false;
       justSolved = false;
+      helped = false;
       persist();
       render();
       toast(solved ? 'История ходов очищена' : 'Кубик снова собран');
@@ -299,7 +326,9 @@ export default {
     };
     document.addEventListener('keydown', onKey);
 
+    if (helped) persist();
     render();
+    if (scrambleNow && isSolved(driver.state)) scramble();
 
     return () => {
       destroyed = true;

@@ -598,7 +598,7 @@ try {
     check(rowsTrain[0].badge === 'тренировок: 3' && rowsTrain[0].count === '3', `число тренировок ромашки: ${rowsTrain[0].badge}`);
     check(rowsTrain[1].next && !rowsTrain[0].next, 'следующим отмечен первый нетренированный этап');
     const more = await page.eval("[...document.querySelectorAll('[data-list=more] .list-item')].map((b) => b.dataset.act + ':' + b.querySelector('.list-title').textContent)");
-    check(JSON.stringify(more) === JSON.stringify(['play:Виртуальный кубик', 'timer:Таймер', 'algs:Шпаргалка алгоритмов']), `раздел «Ещё»: ${more.join(', ')}`);
+    check(JSON.stringify(more) === JSON.stringify(['play:Виртуальный кубик', 'timer:Таймер', 'algs:Шпаргалка формул']), `раздел «Ещё»: ${more.join(', ')}`);
     await layoutChecks('тренировка 390');
     await shot('train-390-light');
     await shot('train-390-light-bottom', { bottom: true });

@@ -70,7 +70,7 @@ const READ = `(() => {
   return {
     hash: location.hash, has: Boolean(s && 'stepIndex' in s), final: Boolean(s && s.final),
     si: s ? s.stepIndex : null, mi: s ? s.moveIndex : null, pos: s ? s.pos : null, total: s ? s.total : null,
-    shown: s ? s.shownStep : null, pi: s ? s.playerIndex : null, busy: s ? s.busy : null,
+    shown: s ? s.shownStep : null, pi: s ? s.playerIndex : null, vi: s ? s.viewIndex : null, busy: s ? s.busy : null,
     cube: s ? s.cubeState : null, fin: s ? s.finished : null, mode: s ? s.mode : null,
     tryA: s ? s.tryActive : null, autoOn: s ? s.autoOn : null, autoPaused: s ? s.autoPaused : null, autoArmed: s ? s.autoArmed : null,
     cubeSize: s ? s.cubeSize : 0, stripShown: s ? s.stripShown : null,
@@ -111,7 +111,7 @@ async function until(page, fn, what, timeout = 8000) {
   }
   throw new Error(`не дождались: ${what} (si=${last && last.si} mi=${last && last.mi} pi=${last && last.pi} shown=${last && last.shown} busy=${last && last.busy} hash=${last && last.hash})`);
 }
-const synced = (s) => s.has && !s.busy && (s.final || (s.shown === s.si && s.pi === s.mi));
+const synced = (s) => s.has && !s.busy && (s.final || (s.shown === s.si && s.pi === (s.vi == null ? s.mi : s.vi)));
 const settle = (page, timeout) => until(page, synced, 'кубик догнал экран', timeout);
 
 async function click(page, selector) {
@@ -162,7 +162,7 @@ async function layoutFit(page) {
     s = await settle(page);
     await page.sleep(80);
     check(await page.eval(`!document.querySelector('[data-note="tip"]') && JSON.parse(localStorage.getItem('cubecoach.solveTipSeen')).v === true`),
-      `${size}: памятка не ушла после первого «Сделал»`);
+      `${size}: памятка не ушла после первого «Готово»`);
     // Прокрутка вверх: так человек видит экран, не трогая его
     await page.eval('window.scrollTo(0, 0), true');
     const heights = new Map();
@@ -338,9 +338,13 @@ async function textsAndSheets(page) {
   check(inv.length > 0 && inv.length === expect.length && inv.every(([m, w], i) => m === expect[i] && w === moveWords(m) && w.length > 5),
     `restart: обратные ходы без слов: ${JSON.stringify(inv)}`);
   await shot(page, 'restart-words');
-  // Кнопка «Назад» Telegram при открытом листе: уходим, лист не остаётся
+  // Кнопка «Назад» Telegram при открытом листе: сначала закрывает лист (экран остаётся),
+  // второе нажатие уходит с экрана
   await page.eval('window.__tg.pressBack(), true');
-  s = await until(page, (x) => !x.has && x.sheets === 0, '«Назад» Telegram с открытым листом');
+  s = await until(page, (x) => x.has && x.sheets === 0, '«Назад» Telegram закрыл лист');
+  check(/solve/.test(s.hash), `«Назад» Telegram с открытым листом ушёл с экрана: ${s.hash}`);
+  await page.eval('window.__tg.pressBack(), true');
+  s = await until(page, (x) => !x.has && x.sheets === 0, '«Назад» Telegram без листа');
   check(!/solve/.test(s.hash), `«Назад» Telegram: остались на ${s.hash}`);
   await page.sleep(200);
   takeErrors(page, 'назад с листом');
@@ -356,7 +360,8 @@ async function textsAndSheets(page) {
   check(/В этом шаге важно: жёлтый и белый центры\./.test(h1) && /Нужные наклейки подсвечены/.test(h1) && !/Она подсвечена|Нужна деталь/.test(h1), `hint 1: «${h1}»`);
   await click(page, '[data-action="got-it"]');
   s = await until(page, (x) => x.notice, 'похвала «Получилось»');
-  check(/^Отлично! .*Сверьте свой кубик с картинкой\.$/.test(s.notice), `try: «${s.notice}»`);
+  // Шаг «как держать кубик» — только поворот: сверять нечего, сразу похвала
+  check(/^Отлично! Готово: «.+»\.$/.test(s.notice) && (await read(page)).sheets === 0, `try: «${s.notice}»`);
   await click(page, '[data-action="hint-1"]');
   const h1b = await page.eval(`document.querySelector('[data-hint="1"]').textContent`);
   check(h1b.includes('В этом шаге важно: бело-красное ребро.'), `hint 1 (ребро): «${h1b}»`);
@@ -400,10 +405,10 @@ async function autoAdvance(page) {
   check((await read(page)).pos === p0, 'auto: ход сменился на паузе');
   await click(page, '[data-action="pause"]');
   s = await until(page, (x) => x.pos === p0 + 1, 'после паузы ходы снова идут', 6000);
-  // «Сделал» на автопоказе — сразу следующий ход, отсчёт заново
+  // «Готово» на автопоказе — сразу следующий ход, отсчёт заново
   await click(page, '[data-action="done"]');
   s = await settle(page);
-  check(s.pos === p0 + 2 && (await read(page)).autoArmed, 'auto: «Сделал» не сдвинул ход или отсчёт не перезапустился');
+  check(s.pos === p0 + 2 && (await read(page)).autoArmed, 'auto: «Готово» не сдвинул ход или отсчёт не перезапустился');
   // «Назад» ставит паузу
   await click(page, '[data-action="back"]');
   s = await settle(page);
@@ -453,7 +458,7 @@ async function autoAdvance(page) {
 async function raceAndStorage(page) {
   await page.interceptTelegram(fakeTelegramScript({ colorScheme: 'light' }));
   await page.colorScheme('light');
-  // Медленная анимация (скорость 1): три быстрых «Сделал» через границу шагов и этапов
+  // Медленная анимация (скорость 1): три быстрых «Готово» через границу шагов и этапов
   await seed(page, { settings: { speed: 1 }, extra: { solveTipSeen: true } });
   await openApp(page, '/solve?mode=learn');
   let s = await settle(page, 15000);

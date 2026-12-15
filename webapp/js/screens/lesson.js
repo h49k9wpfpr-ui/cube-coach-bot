@@ -4,19 +4,19 @@
 
 import { h, mount, icon, renderMarkup, celebrate } from '../core/ui.js';
 import { haptic } from '../core/telegram.js';
-import { markLessonDone } from '../core/storage.js';
+import { markLessonDone, onChange } from '../core/storage.js';
 import { CubePlayer, createCube, movePad, moveDuration } from '../core/widgets.js';
 import {
-  SOLVED, FACELETS, applyMove, applyMoves, parseMoves, invertMove, isSolved, isRotation,
+  SOLVED, applyMove, applyMoves, parseMoves, invertMove, isSolved, isRotation,
 } from '../cube/model.js';
-import { DEFAULT_VIEW } from '../render/cube3d.js';
 import { LESSONS, LESSON_BY_ID, NOTATION, trackHighlight } from '../content/lessons.js';
 import { ALGORITHM_BY_ID } from '../content/algorithms.js';
 import {
-  ensureStyle, lessonGroup, stepNumber, METHOD_LESSONS, lazyCreator, playerSkeleton,
-  algCardParts, algDemoStart, createAlgPlayer, lessonForStage, reducedMotion,
+  ensureStyle, lessonGroup, stageNumber, METHOD_LESSONS, lazyCreator, playerSkeleton,
+  algCardParts, algDemo, algDemoTrack, createAlgPlayer, viewToggle, lessonForStage, reducedMotion,
   lessonIsDone, tapGuard, guardedNavigate, formatMinutes,
 } from './_learn-shared.js';
+import { figureView } from './_learn-demos.js';
 
 const NOTATION_BY_MOVE = Object.fromEntries(NOTATION.map((n) => [n.move, n]));
 /**
@@ -28,21 +28,6 @@ const EXTRA_MOVES = [
   'M', "M'", 'M2', 'x', "x'", 'x2',
   'y', "y'", 'y2', 'z', "z'", 'z2',
 ];
-
-/** Вид «снизу»: видны нижняя, передняя и правая грани. */
-const VIEW_BELOW_RX = 30;
-
-/**
- * Нужна ли примеру кнопка «Посмотреть снизу». На телефоне кубик в уроке крутится пальцем
- * только вбок (вверх-вниз палец прокручивает страницу), а нижнюю грань с обычного вида не
- * видно. Кнопка нужна, если подсвеченная деталь бывает на нижней грани («белым вниз»,
- * «загляните под кубик») или пример меняет нижнюю грань (белый крест, шахматка).
- */
-function wantsBottomView(start, moves, frames) {
-  if (frames && frames.some((f) => f.some((i) => FACELETS[i] && FACELETS[i].face === 'D'))) return true;
-  if (!moves.length || moves.every(isRotation)) return false;
-  return start.slice(27, 36) !== applyMoves(start, moves).slice(27, 36);
-}
 
 function own(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
@@ -79,32 +64,11 @@ function cubeBlock(block, env) {
   }
   const slot = h('div', { class: 'lsn-slot' }, playerSkeleton({ size: 'sm' }));
   fig.appendChild(slot);
-  let player = null;
-  let syncView = null;
-  if (wantsBottomView(start, moves, frames)) {
-    const viewBtn = h('button', {
-      class: 'btn btn-ghost lsn-view', type: 'button', 'aria-pressed': 'false', dataset: { act: 'view' },
-    });
-    let shown = null;
-    const label = (below) => {
-      if (below === shown) return;
-      shown = below;
-      viewBtn.replaceChildren(icon('rotate'), below ? 'Посмотреть сверху' : 'Посмотреть снизу');
-      viewBtn.setAttribute('aria-pressed', String(below));
-    };
-    label(false);
-    // Подпись — по настоящему виду кубика: его можно повернуть и пальцем (мышью — и
-    // вверх-вниз), а двойное касание по кубику возвращает обычный вид.
-    syncView = () => { if (player && !player.destroyed) label(player.cube.view.rx > 0); };
-    viewBtn.addEventListener('click', () => {
-      if (!player || player.destroyed) return;
-      const below = !(player.cube.view.rx > 0);
-      haptic.light();
-      player.cube.setView({ rx: below ? VIEW_BELOW_RX : DEFAULT_VIEW.rx }, { animate: true });
-      label(below);
-    });
-    fig.appendChild(viewBtn);
-  }
+  // Подсвеченная деталь внизу или сзади («загляните под кубик», «синее сзади»), а с обычного
+  // вида видны только верх, перед и право — рядом кнопка «Посмотреть снизу/сзади».
+  const altName = figureView(start, moves, frames);
+  const toggle = altName ? viewToggle(altName) : null;
+  if (toggle) fig.appendChild(toggle.el);
   if (env.firstFigure) {
     env.firstFigure = false;
     fig.appendChild(h('p', { class: 'lsn-fig-hint' },
@@ -113,20 +77,17 @@ function cubeBlock(block, env) {
   env.lazy.observe(slot, () => {
     if (env.dead) return;
     const skel = slot.firstChild;
-    player = new CubePlayer(slot, {
+    const player = new CubePlayer(slot, {
       start,
       moves,
       size: 'sm',
+      touchAction: 'pan-y', // кубик в тексте: вертикальный свайп листает урок
       highlight: frames ? frames[0] : null,
       onStep: frames ? (i, p) => p.cube.highlight(frames[i] || []) : null,
     });
     if (skel) skel.remove();
     env.players.add(player);
-    if (syncView) {
-      const later = () => setTimeout(syncView, 0);
-      player.stage.addEventListener('pointerup', later);
-      player.stage.addEventListener('pointercancel', later);
-    }
+    if (toggle) toggle.attach(player);
   });
   return fig;
 }
@@ -141,6 +102,9 @@ function algBlock(block, env) {
   });
   let player = null;
   let timer = 0;
+  // Начало демонстрации совпадает с «Когда» формулы: «Разворот угла» — два повтора,
+  // «Жёлтые рёбра» — с U после формулы. В конце кубик собран.
+  const demoSpec = algDemo(alg);
   const label = (open) => btn.replaceChildren(icon(open ? 'close' : 'play'), open ? 'Скрыть' : 'Показать на кубике');
   label(false);
   const hide = () => {
@@ -158,9 +122,18 @@ function algBlock(block, env) {
   };
   const show = () => {
     demo.hidden = false;
-    player = createAlgPlayer(demo, { start: algDemoStart(alg), moves: chips.moves, chips, size: 'sm' });
+    const track = algDemoTrack(demoSpec, chips);
+    if (track.el) demo.appendChild(track.el);
+    player = createAlgPlayer(demo, {
+      start: demoSpec.start, moves: demoSpec.moves, chips, track, size: 'sm', touchAction: 'pan-y',
+    });
     env.players.add(player);
-    demo.appendChild(h('p', { class: 'lrn-alg-demo-note' }, 'Жёлтый центр сверху. В конце формулы кубик собран.'));
+    if (demoSpec.view) {
+      const toggle = viewToggle(demoSpec.view);
+      demo.appendChild(toggle.el);
+      toggle.attach(player);
+    }
+    demo.appendChild(h('p', { class: 'lrn-alg-demo-note' }, demoSpec.note || 'Жёлтый центр сверху. В конце формулы кубик собран.'));
     btn.setAttribute('aria-expanded', 'true');
     label(true);
     // Кубик появляется под кнопкой — показать его целиком, а не играть за краем экрана.
@@ -338,7 +311,7 @@ function notationBlock(env) {
   env.lazy.observe(cubeSlot, () => {
     if (env.dead) return;
     const placeholder = cubeSlot.firstChild;
-    cube = createCube(cubeSlot, { state, size: 'sm', interactive: true }).cube;
+    cube = createCube(cubeSlot, { state, size: 'sm', interactive: true, touchAction: 'pan-y' }).cube;
     if (placeholder) placeholder.remove();
     env.cubes.add(cube);
   });
@@ -441,7 +414,7 @@ export default {
     // Шапка статьи
     const group = lessonGroup(lesson);
     const where = group === 'method'
-      ? `Шаг ${stepNumber(lesson)} из ${METHOD_LESSONS.length}`
+      ? `Этап ${stageNumber(lesson)} из ${METHOD_LESSONS.length}`
       : (group === 'basics' ? 'Основы' : 'Дальше');
     const doneBadge = h('span', { class: 'badge success', hidden: !lessonIsDone(lesson.id) }, icon('check', 14), 'Пройден');
     const hero = h('header', { class: 'lsn-hero' },
@@ -482,8 +455,10 @@ export default {
     // «Урок пройден» сменяется кнопкой «Следующий урок» на том же месте: второе касание
     // двойного нажатия не должно сразу увести на следующий урок.
     const endTap = tapGuard(700);
+    let shownDone = null; // какое состояние «пройден» сейчас на экране
     const renderEnd = (focus = false) => {
       const done = lessonIsDone(lesson.id);
+      shownDone = done;
       doneBadge.hidden = !done;
       if (!done) {
         mount(end,
@@ -493,6 +468,7 @@ export default {
             class: 'btn btn-primary btn-lg btn-block', type: 'button', dataset: { act: 'done' },
             onclick: () => {
               if (!endTap()) return;
+              shownDone = true; // перерисуем сами, с фокусом на следующей кнопке
               markLessonDone(lesson.id);
               haptic.success();
               celebrate();
@@ -536,7 +512,15 @@ export default {
 
     mount(el, h('article', { class: 'lsn-article', dataset: { lesson: lesson.id } }, hero, blocks, end, nav));
 
+    // Облако Telegram синхронизируется позже открытия экрана (урок могли пройти на другом
+    // устройстве или сбросить прогресс): отметка «Пройден» и конец урока — по нему.
+    const offProgress = onChange((key) => {
+      if (key !== 'progress' || env.dead || !ctx.isActive()) return;
+      if (lessonIsDone(lesson.id) !== shownDone) renderEnd();
+    });
+
     return () => {
+      offProgress();
       env.dead = true;
       for (const fn of env.cleanups.splice(0)) {
         try { fn(); } catch (e) { console.warn(e); }

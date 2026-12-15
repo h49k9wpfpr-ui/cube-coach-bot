@@ -1,7 +1,10 @@
 // 3D-кубик на чистом CSS (без WebGL и библиотек): анимация ходов, стрелки-подсказки,
 // подсветка наклеек, подписи цветов, вращение мышью/пальцем.
 //
-//   const cube = new Cube3D(container, { state, interactive, labels, view, speed, onStickerTap });
+//   const cube = new Cube3D(container, { state, interactive, labels, view, speed, onStickerTap, touchAction });
+//   touchAction — CSS touch-action корня кубика. По умолчанию у вращаемого кубика 'none' (любой
+//   жест вращает его); 'pan-y' — вертикальный свайп листает страницу (кубик в тексте урока),
+//   вращение — горизонтальным движением.
 //   await cube.play("R");  await cube.playMoves("R U R' U'", { onMove: (i, m) => … });
 //   cube.showArrow("U'");  cube.highlight([8, 9, 20]);  cube.destroy();
 //
@@ -315,8 +318,8 @@ const CSS = `
 .c3d-sticker.c3d-dark .c3d-label{color:#fff}
 .c3d-labels .c3d-label{display:flex}
 .c3d-sticker::after{content:"";position:absolute;left:0;top:0;right:0;bottom:0;border-radius:inherit;
-  background:rgba(8,9,12,.4);opacity:0;transition:opacity .2s}
-.c3d-hl .c3d-sticker:not(.c3d-on)::after{opacity:1}
+  background:rgba(8,9,12,.25);opacity:0;transition:opacity .2s}
+.c3d-hl .c3d-sticker:not(.c3d-on):not([data-c="w"]):not([data-c="y"])::after{opacity:1}
 .c3d-sticker.c3d-on::before{content:"";position:absolute;left:-8%;top:-8%;right:-8%;bottom:-8%;border-radius:24%;
   box-shadow:0 0 0 calc(var(--c3d-p,60px)*.045) var(--c3d-glow,#fff),0 0 calc(var(--c3d-p,60px)*.16) calc(var(--c3d-p,60px)*.03) var(--c3d-glow,#fff);
   animation:c3d-pulse 1.1s ease-in-out infinite alternate}
@@ -392,6 +395,7 @@ export class Cube3D {
     this._home = { ...this._view };
     this._speed = Number.isFinite(Number(opts.speed)) ? Math.max(0, Number(opts.speed)) : 280;
     this._onTap = typeof opts.onStickerTap === 'function' ? opts.onStickerTap : null;
+    this._touchAction = typeof opts.touchAction === 'string' && opts.touchAction ? opts.touchAction : null;
     this._queue = [];
     this._current = null;
     this._gen = 0;
@@ -502,7 +506,11 @@ export class Cube3D {
     if (Number.isFinite(v)) this._speed = clamp(v, 0, 10000);
   }
 
-  /** Подсветить наклейки (номера 0…53): они мерцают, остальные слегка темнеют. */
+  /**
+   * Подсветить наклейки (номера 0…53): они мерцают, остальные цветные слегка темнеют.
+   * Белые и жёлтые не темнеют никогда: затемнённый белый выглядит серым (такого цвета у кубика
+   * нет), а по белым и жёлтым наклейкам новичок узнаёт ромашку, крест и жёлтый слой.
+   */
   highlight(indices) {
     this._highlight = new Set(Array.from(indices || [], Number).filter((i) => i >= 0 && i < 54));
     this._root.classList.toggle('c3d-hl', this._highlight.size > 0);
@@ -585,6 +593,7 @@ export class Cube3D {
       ? 'Кубик в 3D. Проведите по нему пальцем, чтобы повернуть и рассмотреть.'
       : 'Кубик в 3D');
     if (this._interactive) root.classList.add('c3d-orbit');
+    if (this._touchAction) root.style.touchAction = this._touchAction;
     if (this._labels) root.classList.add('c3d-labels');
     const scene = this._el('c3d-scene', root);
     this._el('c3d-shadow', scene);

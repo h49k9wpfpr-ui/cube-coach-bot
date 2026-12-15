@@ -1,7 +1,8 @@
 // Проверка страницы настройки в настоящем Chrome (headless). Запуск:
 //   node tests/browser/setup.check.js
 // 1) Настоящий процесс `node server/index.js` (без токена, временная папка данных, порт 8794):
-//    отдаёт /setup и /api/status, страница без ошибок, проверки ввода работают.
+//    отдаёт /setup и /api/status, страница без ошибок, проверки ввода работают. Проверку адреса
+//    Mini App (POST /api/webapp/check) отвечает сам браузер — процесс не ходит в интернет.
 // 2) Тот же сервер в этом процессе с поддельным Telegram (офлайн): настройка → «Работает»,
 //    остановка, конфликт 409 с кнопкой «Отключить webhook», «Забыть токен».
 // Скриншоты — в .tmp/setup-*.png. Код выхода 1 — если что-то не так.
@@ -13,7 +14,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withBrowser } from '../../scripts/cdp.js';
 import { startServer } from '../../server/index.js';
-import { createFakeTelegram, apiError, TOKEN } from '../server/helpers.js';
+import { suggestWebAppUrl } from '../../server/config.js';
+import { probeWebApp } from '../../server/webapp-check.js';
+import { createFakeTelegram, apiError, page as sitePage, TOKEN } from '../server/helpers.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const OUT = path.join(ROOT, '.tmp');
@@ -50,6 +53,26 @@ async function blur(page) {
   await page.eval('document.activeElement && document.activeElement.blur()');
 }
 
+/**
+ * Ответить на проверку адреса Mini App прямо из браузера (CDP Fetch): настоящий процесс
+ * не должен ходить в интернет. check — итог настоящего probeWebApp на подменённом «сайте».
+ */
+async function stubWebAppCheck(page, check) {
+  const seen = [];
+  page.listeners.push((msg) => {
+    if (msg.method !== 'Fetch.requestPaused') return;
+    seen.push(msg.params.request.postData || '');
+    page.send('Fetch.fulfillRequest', {
+      requestId: msg.params.requestId,
+      responseCode: 200,
+      responseHeaders: [{ name: 'Content-Type', value: 'application/json; charset=utf-8' }],
+      body: Buffer.from(JSON.stringify({ ok: true, check }), 'utf8').toString('base64'),
+    }).catch(() => {});
+  });
+  await page.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/webapp/check*', requestStage: 'Request' }] });
+  return seen;
+}
+
 async function noHorizontalScroll(page, label) {
   const overflow = await page.eval('document.documentElement.scrollWidth - document.documentElement.clientWidth');
   check(overflow <= 0, `${label}: нет горизонтальной прокрутки (${overflow})`);
@@ -82,11 +105,27 @@ async function realProcess() {
     const status = await (await fetch(`${BASE}/api/status`)).json();
     check(status.configured === false && status.state === 'not-configured', 'GET /api/status → не подключён');
 
+    const suggested = suggestWebAppUrl(ROOT);
+    const notFound = await probeWebApp(suggested || 'https://me.github.io/cube-coach-bot/', {
+      fetchImpl: async () => sitePage(404, '<title>Site not found · GitHub Pages</title>'),
+    });
     await withBrowser(async (p) => {
+      const probes = await stubWebAppCheck(p, notFound);
       await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
       await p.open(`${BASE}/setup`, { width: 390, height: 844, mobile: true });
       await p.waitFor('document.getElementById("status").dataset.state === "not-configured"');
       check(await text(p, 'status-label') === 'Не подключён', 'метка состояния «Не подключён»');
+      if (suggested) {
+        // Подставленный адрес GitHub Pages — не обещание: страница сразу проверяет его.
+        await p.waitFor('document.getElementById("url-msg").classList.contains("is-warn")');
+        const msg = await text(p, 'url-msg');
+        check(await p.eval('document.getElementById("webapp-url").value') === suggested, 'подставлен адрес GitHub Pages');
+        check(probes.length === 1 && probes[0].includes(JSON.stringify(suggested).slice(1, -1)), `страница проверила подставленный адрес (${probes.length})`);
+        check(/пока не открывается/.test(msg) && /Settings → Pages/.test(msg) && /добавить адрес позже/.test(msg), 'предупреждение, если тренажёр там не открывается: ' + msg);
+        check(!/оставьте как есть/.test(msg), 'не советует «оставить как есть» непроверенный адрес');
+        check(await text(p, 'submit-label') === 'Всё равно сохранить и запустить', 'кнопка честно говорит «всё равно сохранить»');
+        check(await p.eval('document.getElementById("webapp-url").getAttribute("aria-invalid")') === null, 'это не ошибка ввода (aria-invalid нет)');
+      }
       check(await visible(p, 'setup-form'), 'форма видна');
       check(!(await visible(p, 'btn-forget')), 'кнопки управления скрыты, пока бота нет');
       check(await masked(p), 'токен скрыт точками');
@@ -126,6 +165,7 @@ async function realProcess() {
       check(/только на вашем компьютере/.test(await text(p, 'url-msg')), 'объясняет, что локальный адрес Telegram не откроет');
       await setValue(p, '#webapp-url', '');
       await blur(p);
+      check(await text(p, 'submit-label') === 'Проверить и запустить', 'пустой адрес — обычная кнопка');
 
       // Неверный токен уходит на сервер? Нет — форма не отправляется.
       await setValue(p, '#token', 'не токен');

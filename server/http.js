@@ -168,12 +168,18 @@ function readBody(req, limit = MAX_BODY_BYTES) {
 }
 
 const API_ACTIONS = {
-  '/api/setup': (manager, body) => manager.setup({ token: body.token, webAppUrl: body.webAppUrl }),
+  '/api/setup': (manager, body) => manager.setup({
+    token: body.token, webAppUrl: body.webAppUrl, allowUnreachable: body.allowUnreachable === true,
+  }),
   '/api/bot/start': (manager) => manager.start(),
   '/api/bot/stop': (manager) => manager.stop(),
   '/api/bot/delete-webhook': (manager) => manager.deleteWebhook(),
   '/api/config/forget': (manager) => manager.forget(),
+  '/api/webapp/check': (manager, body) => manager.checkWebApp(body.url),
 };
+
+/** Частые служебные запросы, которые не нужно писать в журнал терминала. */
+const QUIET_ACTIONS = new Set(['/api/webapp/check']);
 
 async function handleApi(req, res, pathname, { manager, port, log }) {
   if (pathname === '/api/status') {
@@ -212,7 +218,7 @@ async function handleApi(req, res, pathname, { manager, port, log }) {
     return sendJson(res, 400, { ok: false, error: 'Ожидался JSON-объект.' });
   }
   const result = await action(manager, body);
-  log.info(`Страница настройки: ${pathname} → ${result.status}`);
+  if (!QUIET_ACTIONS.has(pathname)) log.info(`Страница настройки: ${pathname} → ${result.status}`);
   return sendJson(res, result.status, result.body);
 }
 

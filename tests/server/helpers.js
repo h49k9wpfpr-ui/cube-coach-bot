@@ -25,6 +25,14 @@ const json = (status, data) => new Response(JSON.stringify(data), {
 });
 
 export const ok = (result) => json(200, { ok: true, result });
+
+/** Страница тренажёра, как её отдаёт хостинг (заголовок — как в webapp/index.html). */
+export const APP_PAGE = '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+  + '<title>Кубик: учимся собирать</title></head><body><div id="app"></div></body></html>';
+/** Ответ «сайта» для проверки адреса Mini App. */
+export const page = (status, html = '', headers = {}) => new Response(html, {
+  status, headers: { 'Content-Type': 'text/html; charset=utf-8', ...headers },
+});
 export const apiError = (code, description, parameters) => json(code, {
   ok: false, error_code: code, description, ...(parameters ? { parameters } : {}),
 });
@@ -52,16 +60,26 @@ function idle(ms, signal) {
  *   fake.on(method, fn) — свой ответ: fn(params, { token, signal, n }) → Response | значение result
  *   fake.queue(updates) — следующие getUpdates вернут эти обновления
  *   fake.longPollMs     — сколько «висит» пустой getUpdates (по умолчанию 20 мс; Infinity — до abort)
+ * Другие https-адреса — «сайты» (проверка адреса Mini App), тоже без сети:
+ *   fake.site(url, fn)  — fn({ n, signal }) → Response; по умолчанию любой адрес отдаёт тренажёр
+ *   fake.pageRequests   — [{ url }] — запросы к «сайтам» (в fake.calls их нет)
  */
 export function createFakeTelegram({ bots = { [TOKEN]: BOT_INFO, [OTHER_TOKEN]: OTHER_BOT_INFO } } = {}) {
   const calls = [];
   const handlers = new Map();
   const pending = [];
   const counts = new Map();
+  const sites = new Map();
   const fake = {
     calls,
     longPollMs: 20,
     urls: [],
+    pageRequests: [],
+    defaultSite: () => page(200, APP_PAGE),
+    site(url, fn) {
+      sites.set(url, fn);
+      return fake;
+    },
     on(method, fn) {
       handlers.set(method, fn);
       return fake;
@@ -78,9 +96,15 @@ export function createFakeTelegram({ bots = { [TOKEN]: BOT_INFO, [OTHER_TOKEN]: 
       return calls.filter((c) => c.method === method);
     },
     async fetch(url, init = {}) {
-      fake.urls.push(url);
       const m = /^https:\/\/api\.telegram\.org\/bot([^/]+)\/([A-Za-z]+)$/.exec(url);
-      if (!m) throw new Error('Неожиданный адрес в тесте');
+      if (!m) {
+        if (!/^https:\/\/[^/]+\.[^/]+\//.test(String(url))) throw new Error('Неожиданный адрес в тесте');
+        const n = fake.pageRequests.filter((r) => r.url === url).length + 1;
+        fake.pageRequests.push({ url, method: init.method || 'GET', redirect: init.redirect });
+        if (init.signal?.aborted) throw abortError();
+        return (sites.get(url) || fake.defaultSite)({ n, signal: init.signal, url });
+      }
+      fake.urls.push(url);
       const [, token, method] = m;
       const params = init.body ? JSON.parse(init.body) : {};
       const n = (counts.get(method) || 0) + 1;

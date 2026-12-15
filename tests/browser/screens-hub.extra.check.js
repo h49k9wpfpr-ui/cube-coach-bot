@@ -13,7 +13,8 @@
 //  - двойное касание не открывает экран дважды (одно «Назад» возвращает обратно);
 //  - скорость: фокус остаётся на нажатой кнопке, стрелка не рисуется поверх идущего хода,
 //    показ «для знакомства» не обрывает ход, начатый человеком;
-//  - «Очистить историю таймера» сразу удаляет копию в облаке Telegram;
+//  - «Очистить историю таймера» сразу очищает копию в облаке Telegram (с отметкой очистки),
+//    и старые сборки другого устройства не возвращаются при синхронизации;
 //  - тост — одной строкой, кнопки данных на 320 px — одной строкой;
 //  - в обычном браузере у своей кнопки «Назад» есть значок, и она работает;
 //  - «Уменьшить движение», включённое при открытой главной, сразу останавливает заставку;
@@ -369,19 +370,29 @@ try {
     check(await page.eval("Boolean(document.querySelector('.settings-preview .c3d-overlay.c3d-show'))"), 'после хода стрелка следующего хода снова видна');
     takeErrors('настройки/скорость');
 
-    // Очистка истории: копия в облаке Telegram удаляется сразу.
+    // Очистка истории: в облако Telegram сразу уходит пустая история с отметкой очистки,
+    // и старые сборки не возвращаются ни из облака, ни с другого устройства.
     const TIMES = [{ ms: 30000, scramble: 'R U', at: 1, penalty: null }, { ms: 40000, scramble: 'R U', at: 2, penalty: '+2' }];
     await boot('/settings', { seed: { times: TIMES } });
     await page.eval(`window.__tg.store.set('cc_times', ${JSON.stringify(JSON.stringify({ v: TIMES, t: 1 }))}); true`);
+    const cloudTimes = () => page.eval("(() => { const raw = window.__tg.store.get('cc_times'); return raw ? JSON.parse(raw) : null; })()");
     await page.click('[data-act=clear-times]');
     await page.waitFor("(document.querySelector('.toast') || {}).textContent === 'История таймера очищена'", 3000).catch(() => {});
-    check(!(await page.eval("window.__tg.store.has('cc_times')")), 'история удалена из облака Telegram сразу');
+    let cloudNow = await cloudTimes();
+    check(cloudNow && Array.isArray(cloudNow.v) && cloudNow.v.length === 0 && cloudNow.cleared > 2,
+      `история очищена в облаке Telegram сразу: ${JSON.stringify(cloudNow)}`);
     check(((await local('times')) || []).length === 0, 'история удалена на устройстве');
+    // Другое устройство, ещё не знающее об очистке, записало в облако старые сборки.
+    await page.eval(`window.__tg.store.set('cc_times', ${JSON.stringify(JSON.stringify({ v: TIMES, t: Date.now() + 1000 }))}); true`);
+    await page.eval("(async () => { await (await import('/js/core/storage.js')).syncFromCloud(); return true; })()");
+    check(((await local('times')) || []).length === 0, 'старые сборки вернулись из облака после очистки');
+    check(await text('[data-row=times] .settings-row-value') === 'пока нет', 'сводка: после синхронизации сборок нет');
     const toastBox = await page.eval("(() => { const t = document.querySelector('.toast'); if (!t) return null; const r = t.getBoundingClientRect(); return { h: r.height, line: parseFloat(getComputedStyle(t).lineHeight) || 22 }; })()");
     check(toastBox && toastBox.h < toastBox.line * 2 + 4, `тост — одной строкой (${toastBox && Math.round(toastBox.h)} px)`);
     await shot('settings-cleared-390');
     await page.sleep(1300);
-    check(!(await page.eval("window.__tg.store.has('cc_times')")), 'через 1,3 с старая история в облако не вернулась');
+    cloudNow = await cloudTimes();
+    check(cloudNow && cloudNow.v.length === 0 && cloudNow.cleared > 2, `через 1,3 с старая история в облако не вернулась: ${JSON.stringify(cloudNow)}`);
     takeErrors('настройки/очистка');
 
     // 320 px: кнопки данных — в одну строку.

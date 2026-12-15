@@ -2,15 +2,17 @@
 // помощник и таймер, вибрация, данные (сброс с подтверждением) и «О приложении».
 // Каждая настройка применяется сразу: setSetting → оболочка и другие экраны видят новое значение.
 
-import { h, mount, icon, plural, formatTime } from '../core/ui.js';
+import {
+  h, mount, icon, plural, formatTime, toast, segmented, switchRow,
+} from '../core/ui.js';
 import { haptic, confirmDialog, inTelegram } from '../core/telegram.js';
 import {
-  remove, getSettings, setSetting, resetProgress, onChange,
+  getSettings, setSetting, resetProgress, clearTimes, onChange,
 } from '../core/storage.js';
 import { createCube, moveDuration } from '../core/widgets.js';
 import { LESSONS } from '../content/lessons.js';
 import {
-  ensureHubStyle, getTimes, bestTime, readProgress, lessonDone, practiceTotal, hubToast, ensureTopbarBackIcon,
+  ensureHubStyle, getTimes, bestTime, readProgress, lessonDone, practiceTotal,
 } from './_hub-common.js';
 
 const APP_VERSION = '0.1.0';
@@ -38,7 +40,6 @@ export default {
 
   async mount(el, ctx) {
     ensureHubStyle();
-    ensureTopbarBackIcon();
 
     let selfWrite = false;
     /** Записать настройку, не перерисовывая экран из-за собственного изменения. */
@@ -80,51 +81,43 @@ export default {
 
     /* ---------- Строки-переключатели ---------- */
     const switches = {};
+    /** Тумблер настройки key; недоступный (disabled) — выключен и приглушён. */
     function toggleRow({ key, title, subtitle, emoji, disabled = false, onToggle }) {
-      const input = h('input', {
-        type: 'checkbox', role: 'switch', 'aria-label': title, 'data-setting': key,
+      const row = switchRow({
+        title, subtitle, emoji, disabled,
+        checked: !disabled && Boolean(getSettings()[key]),
+        attrs: { 'data-row': key },
+        inputAttrs: { 'data-setting': key },
+        onChange: (on) => {
+          write(key, on);
+          if (onToggle) onToggle(on);
+          else haptic.select();
+        },
       });
-      input.checked = Boolean(getSettings()[key]);
-      if (disabled) {
-        input.disabled = true;
-        input.checked = false;
-      }
-      input.addEventListener('change', () => {
-        write(key, input.checked);
-        if (onToggle) onToggle(input.checked);
-        else haptic.select();
-      });
-      switches[key] = { input, disabled };
-      return h('label', { class: `list-item${disabled ? ' settings-off' : ''}`, 'data-row': key },
-        h('span', { class: 'list-icon', 'aria-hidden': 'true' }, emoji),
-        h('span', { class: 'list-text' },
-          h('span', { class: 'list-title' }, title),
-          h('div', { class: 'list-sub' }, subtitle)),
-        h('span', { class: 'switch' }, input, h('span')));
+      switches[key] = { input: row.querySelector('input'), disabled };
+      return row;
     }
 
     /* ---------- Скорость ---------- */
-    // Свой сегментированный переключатель: общий segmented() пересоздаёт кнопки при каждом
-    // нажатии, и фокус (клавиатура, экранный диктор) теряется. Здесь кнопки живут всё время.
-    const speedButtons = SPEEDS.map((sp) => h('button', {
-      type: 'button',
-      'data-speed': String(sp.value),
-      'aria-pressed': 'false',
-      onclick: () => {
-        const was = nearestSpeed(getSettings().speed);
-        write('speed', sp.value);
-        markSpeed(sp.value);
+    // Кнопки segmented() живут всё время: при выборе меняется только aria-pressed, фокус
+    // (клавиатура, экранный диктор) остаётся на нажатой кнопке.
+    let speedBefore = nearestSpeed(getSettings().speed);
+    const speedControl = segmented(
+      SPEEDS.map((sp) => ({ value: sp.value, label: sp.label, attrs: { 'data-speed': String(sp.value) } })),
+      speedBefore,
+      (value) => {
+        const was = speedBefore;
+        speedBefore = value;
+        write('speed', value);
         haptic.select();
-        if (was !== sp.value || !cube.playing) playPreview();
+        if (was !== value || !cube.playing) playPreview();
       },
-    }, sp.label));
-    function markSpeed(value) {
-      for (const b of speedButtons) b.setAttribute('aria-pressed', String(Number(b.dataset.speed) === value));
-    }
-    const speedControl = h('div', {
-      class: 'segmented settings-speed', role: 'group', 'aria-labelledby': 'settings-speed-title',
-    }, speedButtons);
-    markSpeed(nearestSpeed(getSettings().speed));
+      { class: 'settings-speed', 'aria-labelledby': 'settings-speed-title' },
+    );
+    const markSpeed = (value) => {
+      speedBefore = value;
+      speedControl.setValue(value);
+    };
 
     const lookCard = h('div', { class: 'card settings-look', 'data-card': 'look' },
       h('div', { class: 'settings-look-top' },
@@ -154,7 +147,7 @@ export default {
     const helperList = h('div', { class: 'list settings-list' },
       toggleRow({
         key: 'autoAdvance', emoji: '⏭️', title: 'Сразу показывать следующий ход',
-        subtitle: 'В сборке с помощником ходы сменяются сами, без нажатия «Сделал».',
+        subtitle: 'В сборке с помощником ходы сменяются сами, без нажатия «Готово».',
       }),
       toggleRow({
         key: 'inspection', emoji: '⏱️', title: 'Осмотр 15 секунд в таймере',
@@ -216,9 +209,11 @@ export default {
       try {
         const ok = await confirmDialog('Сбросить прогресс? Пройденные уроки, тренировки и счётчик собранных кубиков обнулятся. Отменить это будет нельзя.');
         if (!ok || !ctx.isActive()) return;
+        // Сброс сразу уходит в облако Telegram с отметкой времени: старый прогресс не вернётся
+        // ни из облака, ни с другого устройства.
         resetProgress();
         haptic.success();
-        hubToast('Прогресс сброшен. Можно начать заново!');
+        toast('Прогресс сброшен. Можно начать заново!');
       } finally {
         busy = false;
         if (ctx.isActive()) renderData();
@@ -233,12 +228,11 @@ export default {
         const n = getTimes().length;
         const ok = await confirmDialog(`Удалить историю таймера (${n} ${plural(n, 'сборка', 'сборки', 'сборок')})? Отменить это будет нельзя.`);
         if (!ok || !ctx.isActive()) return;
-        // remove(), а не set([]): копия в облаке Telegram удаляется сразу. Пустой список ушёл бы
-        // туда только через 0,8 с, и при быстром закрытии старые сборки вернулись бы при запуске
-        // (история таймера при синхронизации объединяется).
-        remove('times');
+        // Очистка сразу уходит в облако Telegram с отметкой времени: старые сборки не вернутся
+        // ни из облака, ни с другого устройства (история при синхронизации объединяется).
+        clearTimes();
         haptic.success();
-        hubToast('История таймера очищена');
+        toast('История таймера очищена');
       } finally {
         busy = false;
         if (ctx.isActive()) renderData();

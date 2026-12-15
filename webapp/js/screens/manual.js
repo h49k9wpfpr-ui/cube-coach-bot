@@ -13,7 +13,7 @@ import {
   createFaceGrid, createFaceChips, holdHint, stepFor, renderErrors, finishCube, openHoldSheet, suggestFaceFix,
   withStickerFix, cellColorInstr, errorCells, stepForCells, centresOk, centresStandard, withStandardCentres,
   emptyState, solvedLike, setSticker, unknownIndices, faceFilled, faceIndices, faceBase, faceOf,
-  isDraftState, isColor, pluralRu,
+  isDraftState, isColor, pluralRu, scrollBehavior, loadScanDraft, saveScanDraft, unfinishedSolve,
 } from './_input-common.js';
 
 const DRAFT_KEY = 'cubeDraft';
@@ -60,7 +60,6 @@ const CSS = `
 .man-progress{flex:0 0 auto;display:flex;flex-direction:column;gap:5px;width:86px}
 .man-progress b{font-size:15px;font-variant-numeric:tabular-nums}
 .man-progress span{font-size:12px;color:var(--hint);line-height:1.1}
-.man-progress .progress{background:color-mix(in srgb,var(--text) 12%,transparent)}
 .man-foot .btn{flex:1}
 .man-foot .btn.pulse{animation:man-pulse 1.2s ease-in-out 2}
 @keyframes man-pulse{50%{transform:scale(1.04);box-shadow:0 0 0 6px var(--accent-soft)}}
@@ -89,6 +88,8 @@ export default {
     // ── Состояние ──
     // Что открыть: распознанный кубик (из сканера) → незаконченный черновик → кубик, который
     // показали последним (например, «Исправить цвета» с экрана сборки) → пустой кубик.
+    // Если этот кубик уже начали собирать с помощником, он сейчас выглядит иначе, чем на вводе:
+    // открываем его таким, каким он должен быть сейчас (поправить останется несколько клеток).
     const fromScan = ctx.session && ctx.session.manualFrom === 'scan';
     if (ctx.session) delete ctx.session.manualFrom;
     const draft = get(DRAFT_KEY, null);
@@ -105,6 +106,20 @@ export default {
       state = lastShown;
       origin = 'session';
     }
+    const solving = !fromScan && origin !== 'draft' ? unfinishedSolve() : null;
+    if (solving && solving.moved && solving.now && (origin === 'new' || state === solving.state)) {
+      state = solving.now;
+      origin = 'solve';
+      step = 0;
+    }
+    // Картинку правят по просьбе помощника («Нет — поправить картинку»): здесь кубик таким,
+    // каким он должен быть по подсказкам, а не «показанный последним».
+    if (origin === 'session' && ctx.session.cube && typeof ctx.session.cube.resumeOf === 'string') origin = 'fix';
+    // Из проверки сканера: клетки, в которых распознавание сомневалось, и ошибки — сразу видно,
+    // куда смотреть (а правки отсюда видны и там).
+    const scanDraft = fromScan ? loadScanDraft(ctx.session) : null;
+    const doubts = new Set(scanDraft && scanDraft.review && scanDraft.review.state === state ? scanDraft.review.low : []);
+    const confirmed = new Set(); // сомнительные клетки, которые человек подтвердил тем же цветом
     // Центры в редакторе не меняются, поэтому испорченные центры (пустые или повторяющиеся)
     // сразу ставим как на обычном кубике — иначе ввод не закончить.
     const centresFixed = !centresOk(state);
@@ -115,6 +130,10 @@ export default {
     let errors = null; // последние ошибки проверки
     let stale = false; // после ошибок что-то поменяли
     let shown = new Set(); // наклейки, подсвеченные как ошибочные
+    if (fromScan && isWellFormed(state)) {
+      const first = validateState(state);
+      if (!first.ok) shown = new Set(withStickerFix(first.errors, state).flatMap((e) => errorCells(e)));
+    }
     let advanceTimer = null;
     let noticeTimer = null;
     let advancedAt = -Infinity; // когда грань сменилась сама
@@ -152,7 +171,7 @@ export default {
     const netBox = h('div', { class: 'man-net' });
     const net = new CubeNet(netBox, {
       state, editable: false, labels: Boolean(getSettings().labels),
-      onTap: (i) => { haptic.select(); goTo(STEP_OF_FACE[faceOf(i)]); editor.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); },
+      onTap: (i) => { haptic.select(); goTo(STEP_OF_FACE[faceOf(i)]); editor.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() }); },
     });
     const netSection = h('section', { class: 'man-netwrap', 'aria-label': 'Весь кубик' },
       h('div', { class: 'section-title', style: { alignSelf: 'flex-start', margin: '0 4px' } }, 'Весь кубик'),
@@ -187,15 +206,25 @@ export default {
         return;
       }
       const filled = 54 - unknownIndices(state).length;
+      const solveMoves = solving && origin === 'solve' && Number.isFinite(solving.index) ? solving.index : 0;
       const texts = {
-        scan: 'Распознанный кубик открыт здесь. Поправьте клетки и нажмите «Проверить».',
+        scan: doubts.size || shown.size
+          ? `Распознанный кубик открыт здесь. ${[
+            doubts.size ? 'Пунктиром отмечены клетки, в которых распознавание сомневается' : '',
+            shown.size ? `${doubts.size ? 'к' : 'К'}расным — ошибки` : '',
+          ].filter(Boolean).join(', ')}. Сверьте их с кубиком и нажмите «Проверить».`
+          : 'Распознанный кубик открыт здесь. Поправьте клетки и нажмите «Проверить».',
+        solve: solveMoves
+          ? `Так кубик должен выглядеть сейчас — после ${solveMoves} ${pluralRu(solveMoves, 'хода', 'ходов', 'ходов')} сборки. Поправьте клетки, которые отличаются, и нажмите «Проверить».`
+          : 'Так кубик должен выглядеть сейчас. Поправьте клетки, которые отличаются, и нажмите «Проверить».',
+        fix: 'Так кубик должен выглядеть по подсказкам. Перекрасьте клетки, которые у вас другие, и нажмите «Проверить» — продолжим с вашего положения.',
         draft: `Продолжаем с того места, где вы остановились: закрашено ${filled} из 54.`,
         done: 'Здесь кубик, который вы ввели раньше. Чтобы ввести новый, нажмите «Начать заново».',
         session: 'Здесь кубик, который вы показали последним. Поправьте его или начните заново.',
       };
       const text = texts[origin] + (centresFixed ? ' Центры поставлены как на обычном кубике.' : '');
-      banner.replaceChildren(h('div', { class: 'callout man-banner' },
-        h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, origin === 'scan' ? '📷' : '📝'),
+      banner.replaceChildren(h('div', { class: 'callout man-banner', 'data-origin': origin },
+        h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, origin === 'scan' ? '📷' : origin === 'solve' || origin === 'fix' ? '🧩' : '📝'),
         h('span', { class: 'grow' }, text),
         origin === 'scan' ? null : h('button', {
           class: 'btn btn-ghost btn-sm', type: 'button', 'data-act': 'restart',
@@ -209,9 +238,11 @@ export default {
       const face = s.face;
       const filled = faceFilled(state, face);
       const errFaces = new Set([...shown].map((i) => STEP_OF_FACE[faceOf(i)]));
+      const doubtFaces = new Set([...doubts].map((i) => STEP_OF_FACE[faceOf(i)]));
       const marks = {};
       FACE_STEPS.forEach((st, k) => {
-        if (!stale && errors && errFaces.has(k)) marks[k] = 'warn';
+        if (!stale && errFaces.has(k)) marks[k] = 'warn';
+        else if (doubtFaces.has(k)) marks[k] = 'check';
         else if (faceFilled(state, st.face) === 9) marks[k] = 'done';
       });
       chips.update(state, step, { marks });
@@ -221,13 +252,15 @@ export default {
       holdBox.replaceChildren(holdHint(s));
       const base = faceBase(face);
       const errs = new Set([...shown].filter((i) => faceOf(i) === face).map((i) => i - base));
-      grid.render(faceIndices(face).map((i) => state[i]), { errors: errs, lockedCenter: true });
+      const faceDoubts = new Set([...doubts].filter((i) => faceOf(i) === face).map((i) => i - base));
+      grid.render(faceIndices(face).map((i) => state[i]), { errors: errs, doubts: faceDoubts, lockedCenter: true });
       grid.el.setAttribute('aria-label', `Грань ${step + 1}: ${s.place.toLowerCase()}`);
       const counts = colorCounts(state);
       palette.update({ counts, selected });
       btnUndo.disabled = undo.length === 0;
       btnClearFace.disabled = faceIndices(face).every((i) => i - base === 4 || !isColor(state[i]));
       net.setState(state);
+      net.setHighlight([...doubts], 'focus');
       net.setHighlight([...shown], 'error');
       for (const fe of netBox.querySelectorAll('.net-face')) fe.classList.toggle('man-cur', fe.classList.contains(`net-face-${face}`));
       const total = 54 - unknownIndices(state).length;
@@ -242,17 +275,14 @@ export default {
 
     // Пришли из проверки сканера: правки видны и там, если вернуться «Назад».
     function syncScan() {
-      const d = fromScan && ctx.session ? ctx.session.scanDraft : null;
-      if (!d || !d.review || !isWellFormed(state) || d.review.state === state) return;
+      const d = fromScan ? loadScanDraft(ctx.session) : null;
+      if (!d || !d.review || !isWellFormed(state)) return;
       const overrides = new Map(d.review.overrides);
-      const low = new Set(d.review.low);
-      for (let i = 0; i < 54; i++) {
-        if (state[i] === d.review.state[i]) continue;
-        overrides.set(i, state[i]);
-        low.delete(i);
-      }
-      d.review = { state, low: [...low], overrides: [...overrides] };
+      for (let i = 0; i < 54; i++) if (state[i] !== d.review.state[i] || confirmed.has(i)) overrides.set(i, state[i]);
+      // Подсказки распознавания (как клетка выглядела на снимке) остаются — проверка ими пользуется.
+      d.review = { ...d.review, state, low: [...doubts], overrides: [...overrides] };
       d.at = Date.now();
+      saveScanDraft(ctx.session, d);
     }
 
     function markStale() {
@@ -270,8 +300,10 @@ export default {
       undo.push({ state, step });
       if (undo.length > UNDO_LIMIT) undo.shift();
       state = next;
-      // Изменённые наклейки больше не подсвечиваем как ошибочные.
-      for (const i of [...shown]) if (state[i] !== undo[undo.length - 1].state[i]) shown.delete(i);
+      // Изменённые наклейки больше не подсвечиваем как ошибочные (и как сомнительные).
+      const prev = undo[undo.length - 1].state;
+      for (const i of [...shown]) if (state[i] !== prev[i]) shown.delete(i);
+      for (const i of [...doubts]) if (state[i] !== prev[i]) doubts.delete(i);
       if (!msg.querySelector('.ic-errors')) msg.replaceChildren();
       markStale();
       saveDraft();
@@ -303,6 +335,12 @@ export default {
       }
       if (state[i] === selected) {
         haptic.select();
+        if (doubts.delete(i)) {
+          // Сомнительную клетку подтвердили тем же цветом — больше не отмечаем.
+          confirmed.add(i);
+          saveDraft();
+          render();
+        }
         return;
       }
       const wasComplete = faceFilled(state, face) === 9;
@@ -448,7 +486,7 @@ export default {
         shown = new Set();
         showRemaining(unknown);
         render();
-        editor.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        editor.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
         return;
       }
       const res = validateState(state);
@@ -495,7 +533,7 @@ export default {
           const k = stepForCells(cells, step);
           if (k >= 0 && k !== step) goTo(k);
           else render();
-          editor.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          editor.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
         },
         actions: (err) => {
           const checked = state;
@@ -548,7 +586,7 @@ export default {
         },
       }));
       render();
-      msg.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      msg.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
     }
 
     const offSettings = onChange((key) => {
@@ -564,8 +602,6 @@ export default {
       timers.clear();
       offSettings();
       net.destroy();
-      // Пока грузится следующий экран, старая разметка ещё видна: касания по ней не должны срабатывать.
-      page.inert = true;
     };
   },
 };

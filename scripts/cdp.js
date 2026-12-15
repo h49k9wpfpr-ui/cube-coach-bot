@@ -10,6 +10,11 @@
 //     await page.screenshot('.tmp/home.png');
 //     console.log(page.errors);
 //   });
+//
+// Клавиши. Не посылайте Escape через Input.dispatchKeyEvent: в headless Chrome такое нажатие
+// может «спрятать» страницу (document.hidden, visibilitychange), и экраны, которые на это
+// реагируют (таймер, камера), ведут себя как при сворачивании приложения. page.key('Escape')
+// отправляет keydown/keyup прямо в странице (KeyboardEvent на document.activeElement).
 
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
@@ -94,21 +99,27 @@ class Page {
   /**
    * Подменить скрипт Telegram (https://telegram.org/js/telegram-web-app.js) офлайн:
    * scriptText — код имитации (scripts/fake-telegram.js) или '' — «обычный браузер без Telegram».
-   * Вызывать до open().
+   * delayMs — ответить с задержкой (медленный telegram.org); Infinity — не отвечать вовсе
+   * (запрос «повис»). Вызывать до open(); действует до следующего вызова.
    */
-  async interceptTelegram(scriptText = '') {
+  async interceptTelegram(scriptText = '', { delayMs = 0 } = {}) {
     this.telegramScript = scriptText;
+    this.telegramDelay = delayMs;
     if (this.fetchEnabled) return;
     this.fetchEnabled = true;
     this.listeners.push((msg) => {
       if (msg.method !== 'Fetch.requestPaused') return;
       const body = Buffer.from(this.telegramScript || '', 'utf8').toString('base64');
-      this.send('Fetch.fulfillRequest', {
+      const fulfil = () => this.send('Fetch.fulfillRequest', {
         requestId: msg.params.requestId,
         responseCode: 200,
         responseHeaders: [{ name: 'Content-Type', value: 'text/javascript; charset=utf-8' }],
         body,
       }).catch(() => {});
+      const delay = Number(this.telegramDelay) || 0;
+      if (delay === Infinity) return; // запрос так и висит, пока страница не уйдёт
+      if (delay > 0) setTimeout(fulfil, delay);
+      else fulfil();
     });
     await this.send('Fetch.enable', { patterns: [{ urlPattern: '*telegram-web-app.js*', requestStage: 'Request' }] });
   }
@@ -118,13 +129,20 @@ class Page {
     await this.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
   }
 
-  /** Открыть URL с заданным размером окна; mobile — эмуляция телефона (тач, DPR 2). */
-  async open(url, { width = 390, height = 844, mobile = true, dpr = 2 } = {}) {
+  /**
+   * Открыть URL с заданным размером окна; mobile — эмуляция телефона (тач, DPR 2).
+   * Всегда настоящая загрузка страницы: если открыт тот же документ и отличается только
+   * #хеш (или адрес тот же), Page.navigate сделал бы лишь переход по якорю без загрузки —
+   * тогда страница перезагружается (как будто человек заново открыл ссылку).
+   * Mini App (index.html) запускает js/app.js уже после загрузки страницы, когда пришёл скрипт
+   * Telegram, — open() дожидается и этого (window.__appBoot, не дольше bootTimeoutMs).
+   */
+  async open(url, { width = 390, height = 844, mobile = true, dpr = 2, bootTimeoutMs = 8000 } = {}) {
     await this.send('Emulation.setDeviceMetricsOverride', {
       width, height, deviceScaleFactor: dpr, mobile,
     });
     if (mobile) await this.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-    const loaded = new Promise((resolve) => {
+    const waitLoad = () => new Promise((resolve) => {
       const l = (msg) => {
         if (msg.method === 'Page.loadEventFired') {
           this.listeners = this.listeners.filter((x) => x !== l);
@@ -133,8 +151,45 @@ class Page {
       };
       this.listeners.push(l);
     });
+    let current = '';
+    try {
+      const r = await this.send('Runtime.evaluate', { expression: 'location.href', returnByValue: true });
+      current = String((r.result && r.result.value) || '');
+    } catch { /* страница ещё не готова — обычная загрузка */ }
+    const base = (u) => u.split('#')[0];
+    const sameDocument = /^https?:/.test(current) && base(current) === base(url) && (url.includes('#') || current.includes('#'));
+    let loaded = waitLoad();
     await this.send('Page.navigate', { url });
+    if (sameDocument) {
+      // Переход только по якорю: загрузки не будет — перезагружаем с новым адресом
+      // (ожидание первой загрузки тоже закончится на этой перезагрузке).
+      loaded = waitLoad();
+      await this.send('Page.reload', { ignoreCache: false });
+    }
     await Promise.race([loaded, sleep(15000)]);
+    if (bootTimeoutMs > 0) {
+      await Promise.race([
+        this.eval('window.__appBoot ? window.__appBoot.then(() => true) : true').catch(() => true),
+        sleep(bootTimeoutMs),
+      ]);
+    }
+  }
+
+  /**
+   * Нажать клавишу внутри страницы: keydown и keyup (KeyboardEvent, всплывают) на
+   * document.activeElement. name — значение key ('Escape', 'Enter', ' ', 'ArrowLeft', 'r'…);
+   * opts — { shiftKey, ctrlKey, altKey, metaKey, code }. Безопасно для Escape (см. выше).
+   */
+  async key(name, opts = {}) {
+    await this.eval(`(() => {
+      const t = document.activeElement || document.body || document;
+      const init = Object.assign({ key: ${JSON.stringify(name)}, bubbles: true, cancelable: true, composed: true }, ${JSON.stringify(opts)});
+      if (!init.code) init.code = init.key === ' ' ? 'Space' : init.key.length === 1 ? 'Key' + init.key.toUpperCase() : init.key;
+      t.dispatchEvent(new KeyboardEvent('keydown', init));
+      t.dispatchEvent(new KeyboardEvent('keyup', init));
+      return true;
+    })()`);
+    await sleep(30);
   }
 
   /** Выполнить выражение в странице и вернуть значение (JSON-совместимое). */
@@ -161,8 +216,50 @@ class Page {
     throw new Error('Не дождались: ' + expression);
   }
 
-  /** Клик по элементу (CSS-селектор) настоящим событием мыши/тача в центр элемента. */
+  /**
+   * Центр элемента, когда он перестал двигаться: { x, y, w, h, hit, over } или null (нет элемента).
+   * Прокручивает к элементу и снимает координаты, пока два замера подряд (через ~2 кадра) не
+   * совпадут: экран мог только что начать плавную прокрутку (scrollBy с behavior 'smooth'),
+   * и координаты, снятые сразу, к нажатию указывали бы на соседнюю кнопку. Замеры — без
+   * таймеров страницы (работает и при Emulation.setScriptExecutionDisabled).
+   * hit — в этой точке сверху именно этот элемент (его не закрывает другой); over — класс
+   * (или тег) того, что в этой точке сверху.
+   */
+  async steadyPoint(selector) {
+    let prev = null;
+    for (let i = 0; i < 60; i++) {
+      const p = await this.eval(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return null;
+        el.scrollIntoView({ block: 'center', behavior: 'instant' });
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        const top = document.elementFromPoint(x, y);
+        return {
+          x, y, w: r.width, h: r.height, hit: Boolean(top && (top === el || el.contains(top))),
+          over: top ? (typeof top.className === 'string' && top.className ? top.className : top.tagName) : null,
+        };
+      })()`);
+      if (!p) return null;
+      if (prev && Math.abs(p.x - prev.x) < 0.5 && Math.abs(p.y - prev.y) < 0.5) return p;
+      prev = p;
+      await sleep(35);
+    }
+    return prev;
+  }
+
+  /**
+   * Клик по элементу (CSS-селектор) настоящим событием мыши/тача в центр элемента.
+   * Как человек, сначала дожидается, пока уйдёт закрывающийся нижний лист (.sheet-closing
+   * ~0,2 с ловит касания, чтобы тап не прошёл «насквозь»). Координаты снимаются один раз
+   * (быстро); если экран перед этим начал плавную прокрутку — нажимайте через steadyPoint.
+   */
   async click(selector) {
+    for (let i = 0; i < 40; i++) {
+      if (!(await this.eval("Boolean(document.querySelector('.sheet-closing'))"))) break;
+      await sleep(25);
+    }
     const box = await this.eval(`(() => {
       const el = document.querySelector(${JSON.stringify(selector)});
       if (!el) return null;
@@ -207,10 +304,22 @@ export async function withBrowser(fn, { headless = true } = {}) {
     '--no-default-browser-check', '--disable-extensions', '--disable-sync',
     '--disable-background-networking', '--disable-component-update', '--mute-audio',
     '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
+    // Проверки офлайн: Chrome не узнаёт ни одного адреса, кроме 127.0.0.1 (заранее
+    // открываемое соединение с telegram.org из <link rel="preconnect"> тоже не уходит);
+    // скрипт Telegram подменяет interceptTelegram ещё до сети.
+    '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1',
     'about:blank',
   ];
   if (headless) args.unshift('--headless=new');
   const proc = spawn(chrome, args, { stdio: 'ignore' });
+  // Проверку остановили (тайм-аут в scripts/check.js, Ctrl+C) — finally ниже не выполнится,
+  // поэтому Chrome закрываем здесь, иначе он остался бы висеть.
+  const onSignal = (sig) => {
+    try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+    process.exit(sig === 'SIGINT' ? 130 : 143);
+  };
+  process.once('SIGTERM', onSignal);
+  process.once('SIGINT', onSignal);
   try {
     const portFile = await waitForFile(path.join(profile, 'DevToolsActivePort'), 15000);
     const port = portFile.split('\n')[0].trim();
@@ -233,6 +342,8 @@ export async function withBrowser(fn, { headless = true } = {}) {
       ws.close();
     }
   } finally {
+    process.off('SIGTERM', onSignal);
+    process.off('SIGINT', onSignal);
     proc.kill('SIGKILL');
     await sleep(200);
     try { rmSync(profile, { recursive: true, force: true }); } catch { /* ignore */ }

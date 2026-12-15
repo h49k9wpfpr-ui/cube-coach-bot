@@ -1,5 +1,7 @@
 // Небольшие помощники интерфейса: построение элементов, иконки, тосты, нижние листы.
 
+import { pushBackHandler } from './telegram.js';
+
 /**
  * h('div', {class: 'card', onclick: fn}, 'текст', child, [children])
  * Атрибуты: class, style (строка или объект), dataset (объект), on* — обработчики,
@@ -87,40 +89,144 @@ export function colorDot(color, large = false) {
   return h('span', { class: `color-dot ${color}${large ? ' lg' : ''}`, 'aria-hidden': 'true' });
 }
 
+/**
+ * Сказать экранному диктору короткую фразу (без показа на экране): пишет в постоянный
+ * невидимый #app-status (role="status"). Без такого элемента — ничего не делает.
+ */
+export function announce(text) {
+  const el = document.getElementById('app-status');
+  if (!el) return;
+  // Та же фраза подряд тоже должна прозвучать: сначала очищаем, потом пишем.
+  el.textContent = '';
+  setTimeout(() => { el.textContent = String(text || ''); }, 30);
+}
+
 let toastTimer = null;
-/** Короткое всплывающее сообщение внизу экрана. */
+/**
+ * Короткое всплывающее сообщение внизу экрана. Ширина — по тексту, касания проходят сквозь
+ * него (pointer-events: none), а пока открыт нижний лист, сообщение показывается сверху и не
+ * закрывает кнопки листа. Для диктора фраза уходит в #app-status (announce).
+ */
 export function toast(text, ms = 2200) {
   document.querySelectorAll('.toast').forEach((t) => t.remove());
-  const el = h('div', { class: 'toast', role: 'status' }, text);
+  const live = Boolean(document.getElementById('app-status'));
+  const el = h('div', { class: 'toast', role: live ? null : 'status', 'aria-hidden': live ? 'true' : null }, text);
   document.body.appendChild(el);
+  if (live) announce(text);
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.remove(), ms);
 }
 
+/* ---------- Нижние листы ---------- */
+
+/** Сколько первых миллисекунд после открытия касания фона листа не закрывают его. */
+export const SHEET_GUARD_MS = 350;
+/** Сколько длится уход листа (анимация); всё это время фон ловит касания. */
+const SHEET_CLOSE_MS = 200;
+const openSheets = []; // открытые листы по порядку, верхний — последний
+
+function syncSheetState() {
+  document.documentElement.classList.toggle('sheet-open', openSheets.length > 0);
+  if (openSheets.length) document.addEventListener('keydown', onSheetKey, true);
+  else document.removeEventListener('keydown', onSheetKey, true);
+}
+
+/** Escape закрывает только верхний лист, и дальше клавиша не идёт (экран её не увидит). */
+function onSheetKey(e) {
+  if (e.key !== 'Escape' && e.key !== 'Esc') return;
+  const top = openSheets[openSheets.length - 1];
+  if (!top) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  top.close();
+}
+
+/** Открыт ли сейчас хотя бы один нижний лист. */
+export function hasOpenSheet() {
+  return openSheets.length > 0;
+}
+
+/** Закрыть все открытые листы (оболочка зовёт это при каждом переходе между экранами). */
+export function closeAllSheets() {
+  for (const s of openSheets.slice().reverse()) s.close();
+}
+
 /**
  * Нижний лист (модальное окно). content — элемент или функция (close) => элемент.
- * Возвращает { close, el }. Закрывается по фону и Escape.
+ * Возвращает { close, el }. Закрывается:
+ *   • касанием фона (кроме первых SHEET_GUARD_MS после открытия — второе касание двойного
+ *     тапа, открывшего лист, не закрывает его сразу);
+ *   • Escape — только верхний лист, клавиша дальше не идёт;
+ *   • кнопкой «Назад» (Telegram или своя в шапке): пока лист открыт, она закрывает его,
+ *     а потом снова делает то, что делала до листа;
+ *   • переходом на другой экран (closeAllSheets).
+ * При закрытии фон ещё SHEET_CLOSE_MS ловит касания (лист уходит с анимацией и тап «насквозь»
+ * не нажмёт кнопку под ним), классы .sheet-backdrop/.sheet сразу снимаются (уходящий лист —
+ * .sheet-closing), фокус возвращается туда, где был до открытия.
+ * guardContent: true — первые SHEET_GUARD_MS не срабатывают и кнопки внутри листа.
  */
-export function sheet(content, { onClose, label = 'Окно' } = {}) {
-  const backdrop = h('div', { class: 'sheet-backdrop' });
-  const box = h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': label },
+export function sheet(content, { onClose, label = 'Окно', guardContent = false } = {}) {
+  const active = document.activeElement;
+  const opener = active && active !== document.body && active instanceof HTMLElement ? active : null;
+  const openedAt = performance.now();
+  const backdrop = h('div', { class: 'sheet-layer sheet-backdrop' });
+  const box = h('div', { class: 'sheet-box sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': label },
     h('div', { class: 'sheet-grip', 'aria-hidden': 'true' }));
   let closed = false;
+  let popBack = null;
+  const entry = { close: () => close(), box };
+
   const close = () => {
     if (closed) return;
     closed = true;
-    backdrop.remove();
-    document.removeEventListener('keydown', onKey);
-    if (onClose) onClose();
+    const i = openSheets.indexOf(entry);
+    if (i >= 0) openSheets.splice(i, 1);
+    if (popBack) popBack();
+    syncSheetState();
+    backdrop.classList.remove('sheet-backdrop');
+    backdrop.classList.add('sheet-closing');
+    box.classList.remove('sheet');
+    box.removeAttribute('aria-modal');
+    box.setAttribute('aria-hidden', 'true');
+    box.inert = true;
+    setTimeout(() => backdrop.remove(), SHEET_CLOSE_MS);
+    if (onClose) {
+      try { onClose(); } catch (e) { console.error(e); }
+    }
+    // Фокус — туда, где был до листа, если его никто не забрал (новый лист, переход,
+    // onClose сам поставил фокус).
+    const now = document.activeElement;
+    const lost = !now || now === document.body || box.contains(now);
+    const top = openSheets[openSheets.length - 1];
+    if (lost && opener && opener.isConnected && !opener.closest('[inert]') && (!top || top.box.contains(opener))) {
+      try { opener.focus({ preventScroll: true }); } catch { /* ignore */ }
+    }
   };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
+
   box.appendChild(typeof content === 'function' ? content(close) : content);
   backdrop.appendChild(box);
-  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
-  document.addEventListener('keydown', onKey);
+  backdrop.addEventListener('click', (e) => {
+    if (e.target !== backdrop || closed) return;
+    if (performance.now() - openedAt < SHEET_GUARD_MS) return;
+    close();
+  });
+  if (guardContent) {
+    backdrop.addEventListener('click', (e) => {
+      if (closed || performance.now() - openedAt >= SHEET_GUARD_MS) return;
+      e.stopPropagation();
+      e.preventDefault();
+    }, true);
+  }
+  openSheets.push(entry);
+  syncSheetState();
+  popBack = pushBackHandler(close);
   document.body.appendChild(backdrop);
   const focusable = box.querySelector('button, [href], input, select, textarea');
-  if (focusable) setTimeout(() => focusable.focus({ preventScroll: true }), 50);
+  if (focusable) {
+    setTimeout(() => {
+      if (!closed && !box.contains(document.activeElement)) focusable.focus({ preventScroll: true });
+    }, 50);
+  }
   return { close, el: box };
 }
 
@@ -197,16 +303,30 @@ export function renderMarkup(text) {
   return out;
 }
 
-/** Переключатель-«тумблер» с подписью; onChange(bool). */
-export function switchRow({ title, subtitle, checked, onChange, icon: iconName }) {
-  const input = h('input', { type: 'checkbox', role: 'switch', 'aria-label': title });
+/**
+ * Переключатель-«тумблер» с подписью; onChange(bool).
+ * icon — имя иконки, emoji — значок-строка или элемент вместо иконки; attrs — атрибуты строки
+ * (label), inputAttrs — атрибуты самого переключателя. disabled — переключатель недоступен:
+ * input.disabled, строка приглушена (.is-disabled), hint — пояснение почему (строка под подписью).
+ */
+export function switchRow({
+  title, subtitle, checked, onChange, icon: iconName, emoji, disabled = false, hint, attrs, inputAttrs,
+}) {
+  const input = h('input', { type: 'checkbox', role: 'switch', 'aria-label': title, ...(inputAttrs || {}) });
   input.checked = Boolean(checked);
-  input.addEventListener('change', () => onChange(input.checked));
-  return h('label', { class: 'list-item' },
-    iconName ? h('span', { class: 'list-icon' }, icon(iconName)) : null,
+  input.disabled = Boolean(disabled);
+  input.addEventListener('change', () => { if (onChange) onChange(input.checked); });
+  const mark = iconName ? icon(iconName) : emoji;
+  return h('label', {
+    ...(attrs || {}),
+    class: `list-item${disabled ? ' is-disabled' : ''}${attrs && attrs.class ? ' ' + attrs.class : ''}`,
+    'aria-disabled': disabled ? 'true' : null,
+  },
+    mark ? h('span', { class: 'list-icon', 'aria-hidden': 'true' }, mark) : null,
     h('span', { class: 'list-text' },
       h('span', { class: 'list-title' }, title),
-      subtitle ? h('div', { class: 'list-sub' }, subtitle) : null),
+      subtitle ? h('div', { class: 'list-sub' }, subtitle) : null,
+      disabled && hint ? h('div', { class: 'list-sub list-hint' }, hint) : null),
     h('span', { class: 'switch' }, input, h('span')));
 }
 
@@ -221,16 +341,26 @@ export function listButton({ title, subtitle, icon: iconName, emoji, end, onClic
     h('span', { class: 'list-end' }, end || null, icon('next', 18)));
 }
 
-/** Сегментированный переключатель. options: [{value, label}]. */
-export function segmented(options, value, onChange) {
-  const wrap = h('div', { class: 'segmented', role: 'group' });
-  const render = (current) => {
-    wrap.replaceChildren(...options.map((o) => h('button', {
-      type: 'button',
-      'aria-pressed': String(o.value === current),
-      onclick: () => { render(o.value); onChange(o.value); },
-    }, o.label)));
-  };
-  render(value);
+/**
+ * Сегментированный переключатель. options: [{value, label, attrs?}] (attrs — атрибуты кнопки).
+ * Кнопки создаются один раз: при выборе меняется только aria-pressed, фокус остаётся на месте.
+ * onChange(value) — после каждого нажатия. wrap.setValue(v) — отметить значение снаружи
+ * (без onChange). extra — атрибуты обёртки (class добавляется к segmented, aria-label…).
+ */
+export function segmented(options, value, onChange, extra = {}) {
+  let current = value;
+  const buttons = options.map((o) => h('button', {
+    ...(o.attrs || {}),
+    type: 'button',
+    'aria-pressed': String(o.value === current),
+    onclick: () => {
+      current = o.value;
+      paint();
+      if (onChange) onChange(o.value);
+    },
+  }, o.label));
+  const paint = () => buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(options[i].value === current)));
+  const wrap = h('div', { role: 'group', ...extra, class: `segmented${extra.class ? ' ' + extra.class : ''}` }, buttons);
+  wrap.setValue = (v) => { current = v; paint(); };
   return wrap;
 }

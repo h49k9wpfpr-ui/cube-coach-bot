@@ -5,7 +5,9 @@
 // сборка 'solveSession') → последний сохранённый кубик (loadCube). Прогресс пишется в
 // 'solveSession' после каждого хода, поэтому закрытое приложение продолжает с того же места.
 
-import { h, mount, icon, sheet, celebrate, plural, renderMarkup, switchRow, listButton } from '../core/ui.js';
+import {
+  h, mount, icon, sheet, celebrate, plural, renderMarkup, switchRow, listButton, hasOpenSheet,
+} from '../core/ui.js';
 import { haptic, setClosingConfirmation } from '../core/telegram.js';
 import { get, set, loadCube, countSolve, getSettings } from '../core/storage.js';
 import { CubePlayer, createCube, moveChip } from '../core/widgets.js';
@@ -16,14 +18,21 @@ import { ALGORITHM_BY_ID } from '../content/algorithms.js';
 import {
   SESSION_KEY, IDLE_CAP_MS, STEPPER, stepperIndex, lessonForStage, lessonTitle, makePlan, partInfo,
   focusText, moveWords, holdOf, colorWord, formatDuration, lowerFirst, pickInput, savedFastMoves,
-  remainingText, autoDelay, splitGoal, hasProgress, locateInPlan,
+  remainingText, autoDelay, splitGoal, hasProgress, locateInPlan, leadRotations, orientLike, orientWords,
 } from './_solve-plan.js';
 import { injectSolveStyle } from './_solve-style.js';
 
 const TIP_KEY = 'solveTipSeen';
-const TRY_WORDS = 'Ходы скрыты. Добейтесь цели шага, а если застрянете — откройте подсказку ниже.';
+const TRY_WORDS = 'Ходы скрыты. Добейтесь цели шага сами.';
 /** Меньше этого кубик не сжимаем: лучше пусть страница прокручивается. */
 const CUBE_MIN = 150;
+/** Пока в нижней панели памятка (только до первого «Готово»), кубик может быть чуть меньше. */
+const CUBE_MIN_NOTE = 128;
+/** Вид «сзади и снизу» для сверки кубика: видны нижняя, задняя и левая грани. */
+const BACK_VIEW = { rx: 28, ry: 142 };
+/** Правка картинки из помощника (ctx.session.solveFix) действует, пока человек вводит кубик. */
+const FIX_TTL_MS = 60 * 60 * 1000;
+const DRAFT_KEY = 'cubeDraft';
 const CUBE_MAX = 300;
 /** Если с лентой ходов кубик выходит меньше этого — ленту прячем (крупный ход и так внизу). */
 const CUBE_COMFORT = 180;
@@ -62,12 +71,16 @@ export default {
     };
     let onCleanup = null; // уборка активного режима сборки (дописать время и т. п.)
 
-    function openSheet(content, label) {
+    function openSheet(content, label, { guardContent = false, onClose = null } = {}) {
       closeSheet();
       haptic.select();
       const s = sheet(content, {
         label,
+        guardContent,
         onClose: () => {
+          if (onClose) {
+            try { onClose(); } catch (e) { console.error(e); }
+          }
           if (life.sheet === s) life.sheet = null;
           if (!life.destroyed && life.onSheet) life.onSheet(false);
         },
@@ -155,6 +168,12 @@ export default {
       saved: get(SESSION_KEY, null),
       savedCube: loadCube(),
     });
+    // Картинку правили по просьбе помощника (fixPicture): новая сборка с исправленного кубика
+    // продолжается так же, как шла («Попробую сам» остаётся включённым). Одноразово.
+    const fix = ctx.session && ctx.session.solveFix;
+    if (ctx.session) delete ctx.session.solveFix;
+    const carried = fix && typeof fix === 'object' && choice && choice.from === 'session'
+      && Date.now() - (Number(fix.at) || 0) < FIX_TTL_MS ? fix : null;
 
     if (!choice) {
       ctx.setTitle('Сборка');
@@ -259,7 +278,7 @@ export default {
         text: 'Сохранённая сборка не сходится с подсказками. Если вы уже крутили кубик — покажите его заново, и соберём с нового положения.',
         buttons: [
           { id: 'to-cube', label: 'Показать кубик заново', onClick: () => go('/cube') },
-          { id: 'restart-all', label: 'Я не крутил — начать сначала', onClick: () => { haptic.light(); prepare(true); } },
+          { id: 'restart-all', label: 'Кубик не менялся — начать сначала', onClick: () => { haptic.light(); prepare(true); } },
         ],
       });
     }
@@ -343,7 +362,7 @@ export default {
         activeMs: Math.max(0, (saved && Number(saved.activeMs)) || 0),
         finished: false,
         counted: false,
-        tryMode: Boolean(saved && saved.tryMode) && learn,
+        tryMode: Boolean(saved ? saved.tryMode : carried && carried.tryMode) && learn,
       };
       let lastTick = Date.now();
       const tick = () => {
@@ -368,7 +387,7 @@ export default {
       keepAwake();
 
       // «Сразу показывать следующий ход» (настройки): ходы сменяются сами, без нажатия
-      // «Сделал» после каждого. Есть пауза; «Назад», листы, «Почему так?» и показ шага её ставят.
+      // «Готово» после каждого. Есть пауза; «Назад», листы, «Почему так?» и показ шага её ставят.
       const settings = getSettings();
       const autoOn = Boolean(settings.autoAdvance);
       let autoPaused = false;
@@ -408,6 +427,21 @@ export default {
       let flashTimer = null;
       let lastHoldKey = null;
       const inTry = () => learn && sess.tryMode && revealed !== si;
+      /**
+       * Какое положение кубика показывать. В «Попробую сам» ходы скрыты, а повороты всего
+       * кубика в начале шага называет карточка «как держать» («Теперь к себе синий») — и
+       * картинка нарисована уже так, как человек держит кубик.
+       */
+      const viewIndex = () => (inTry() ? Math.max(mi, leadRotations(steps[si])) : mi);
+      /**
+       * Из «Попробую сам» к ходам: повороты в начале шага уже сделаны (их просила карточка
+       * «как держать»), иначе подсказка попросила бы повернуть кубик второй раз. Шаг только
+       * из поворотов («как держать кубик») говорит, каким кубик должен стать, — его не трогаем.
+       */
+      function settleTryHold() {
+        const k = leadRotations(steps[si]);
+        if (mi < k && k < steps[si].moves.length) mi = k;
+      }
 
       // ---------- построение ----------
       const ui = {};
@@ -442,34 +476,32 @@ export default {
           h('div', { class: 'progress slv-progress', role: 'progressbar', 'aria-label': 'Сколько ходов сделано' }, ui.bar));
       }
 
-      // Памятки. Обе уходят после первого «Сделал» (человек уже понял, что делать), чтобы
-      // освободить место кубику; памятку можно закрыть и раньше.
-      const notes = [];
-      function dropNote(note, remember) {
+      // Памятка — одна, в нижней панели над ходом и кнопкой «Готово»: там она рядом с тем, о
+      // чём говорит, и не отнимает у кубика места наверху (на 320×640 иначе кубик со стрелкой
+      // первого хода уходил под панель). Уходит после первого «Готово» — человек уже понял,
+      // что делать; закрыть можно и раньше.
+      const firstTime = !get(TIP_KEY, false);
+      const virtual = choice.source === 'virtual';
+      function dropNote(remember) {
+        const note = ui.tip;
         if (!note || !note.isConnected) return;
         if (remember) set(TIP_KEY, true);
         note.remove();
         requestFit();
       }
-      const noteClose = (label, action, fn) => h('button', {
-        class: 'icon-btn slv-note-close', type: 'button', 'data-action': action, 'aria-label': label,
-        onclick: () => { haptic.light(); fn(); },
-      }, icon('close', 20));
-      if (!get(TIP_KEY, false)) {
-        ui.tip = h('div', { class: 'callout tip slv-note', 'data-note': 'tip' },
-          h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '👋'),
-          h('div', { class: 'slv-note-text' }, autoOn
-            ? 'Повторяйте на своём кубике ход внизу. Ходы сменяются сами; не успеваете — нажмите паузу.'
-            : 'Делайте на своём кубике ход, показанный внизу, и нажимайте «Сделал».'),
-          noteClose('Понятно, скрыть подсказку', 'tip-ok', () => dropNote(ui.tip, true)));
-        notes.push(ui.tip);
-      }
-      if (choice.source === 'virtual') {
-        ui.virtualNote = h('div', { class: 'callout slv-note', 'data-note': 'virtual' },
-          h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '🎮'),
-          h('div', { class: 'slv-note-text' }, 'Собираем виртуальный кубик. Повторяйте ходы на настоящем кубике или просто смотрите.'),
-          noteClose('Понятно, скрыть', 'virtual-ok', () => dropNote(ui.virtualNote, false)));
-        notes.push(ui.virtualNote);
+      if (firstTime || virtual) {
+        let text;
+        // Коротко — в две строки на 320 px: каждая строка здесь отнимает место у кубика.
+        if (virtual) text = autoOn ? 'Виртуальный кубик: ходы сменяются сами.' : 'Виртуальный кубик: повторяйте или смотрите.';
+        else text = autoOn ? 'Повторяйте ходы: они сменяются сами.' : 'Повторите ход на кубике и нажмите «Готово».';
+        ui.tip = h('div', { class: 'slv-note', 'data-note': [firstTime ? 'tip' : null, virtual ? 'virtual' : null].filter(Boolean).join(' ') },
+          h('span', { class: 'slv-note-ico', 'aria-hidden': 'true' }, virtual ? '🎮' : '👋'),
+          h('span', { class: 'slv-note-text' }, text),
+          h('button', {
+            class: 'icon-btn slv-note-close', type: 'button', 'data-action': firstTime ? 'tip-ok' : 'virtual-ok',
+            'aria-label': 'Понятно, скрыть подсказку',
+            onclick: () => { haptic.light(); dropNote(firstTime); },
+          }, icon('close', 20)));
       }
 
       // Карточка шага: заголовок, цель и одна строка «как держать кубик».
@@ -509,7 +541,7 @@ export default {
 
       ui.trySwitch = learn ? h('div', { class: 'list' }, switchRow({
         title: 'Попробую сам',
-        subtitle: 'Ходы скрыты: только цель шага и подсказки',
+        subtitle: 'Ходы скрыты, есть подсказки. После шага сверим кубик с картинкой',
         icon: 'hand',
         checked: sess.tryMode,
         onChange: (v) => setTry(v),
@@ -529,19 +561,21 @@ export default {
         class: 'btn btn-secondary btn-lg slv-pause', type: 'button', 'data-action': 'pause', 'aria-pressed': 'false', onclick: togglePause,
       }) : null;
       ui.main = h('button', { class: 'btn btn-primary btn-lg slv-main', type: 'button', 'data-action': 'done', onclick: mainAction });
-      ui.deck = h('div', { class: 'slv-deck' }, ui.notice, ui.now, h('div', { class: 'slv-actions' }, ui.back, ui.pause, ui.main));
+      ui.deck = h('div', { class: 'slv-deck' }, ui.notice, ui.tip || null, ui.now, h('div', { class: 'slv-actions' }, ui.back, ui.pause, ui.main));
       root.classList.toggle('slv-auto-on', autoOn);
 
-      mount(root, ui.top, notes, ui.card, ui.cube, ui.tools, ui.explain, ui.hints, ui.trySwitch, ui.trouble, ui.deck);
+      mount(root, ui.top, ui.card, ui.cube, ui.tools, ui.explain, ui.hints, ui.trySwitch, ui.trouble, ui.deck);
 
       // 3D-кубик: ходы шага, лента ходов видна, свои кнопки скрыты — ведёт этот экран.
+      // Фишки ленты только показывают ходы (chipsInteractive: false): идти по шагу — кнопками.
       let shownStep = -1;
       const player = new CubePlayer(ui.cube, {
         start: steps[si].before, moves: [], showControls: false, showStrip: true, interactive: true,
+        chipsInteractive: false,
         onStep: () => applyHighlight(),
       });
       life.player = player;
-      loadStep(si, mi);
+      loadStep(si, viewIndex());
 
       // Для проверок: состояние экрана без глобальных переменных.
       Object.defineProperty(root, '__slv', {
@@ -553,6 +587,7 @@ export default {
           get total() { return plan.total; },
           get steps() { return steps.length; },
           get shownStep() { return shownStep; },
+          get viewIndex() { return viewIndex(); },
           get playerIndex() { return life.player ? life.player.index : -1; },
           get busy() { return life.player ? life.player.busy || life.player.playing : false; },
           get cubeState() { return life.player ? life.player.state : null; },
@@ -580,6 +615,14 @@ export default {
       // ---------- размер кубика: целиком между карточкой шага и нижней панелью ----------
       /** Группа шагов с общей высотой текстов: этап метода («как держать» — отдельно). */
       function groupOf(k) { return learn ? steps[k].stage : 'fast'; }
+
+      /** Шаг «как держать кубик» (первый, если кубик держат не жёлтым вверх). */
+      function isOrient(step) { return learn && step.stage === 'orient'; }
+
+      /** Ход словами: у шага «как держать кубик» — каким кубик должен стать. */
+      function wordsFor(step, move) {
+        return isOrient(step) && isRotation(move) ? orientWords(step) : moveWords(move);
+      }
 
       function setGoal(goal) {
         const g = splitGoal(goal);
@@ -612,7 +655,7 @@ export default {
         const texts = new Set();
         if (group === groupOf(lastStep)) texts.add('Кубик собран!');
         if (learn) texts.add(TRY_WORDS);
-        for (const x of inGroup) for (const m of x.moves) texts.add(moveWords(m));
+        for (const x of inGroup) for (const m of x.moves) texts.add(wordsFor(x, m));
         const keepWords = ui.words.textContent;
         ui.now.style.minHeight = '';
         let nowMax = 0;
@@ -642,7 +685,8 @@ export default {
           root.classList.add('slv-nostrip');
           size = Math.min(CUBE_MAX, width, room);
         }
-        p.stage.style.maxWidth = `${Math.max(CUBE_MIN, Math.floor(size))}px`;
+        const min = ui.tip && ui.tip.isConnected ? CUBE_MIN_NOTE : CUBE_MIN;
+        p.stage.style.maxWidth = `${Math.max(min, Math.floor(size))}px`;
       }
 
       function requestFit() {
@@ -667,7 +711,6 @@ export default {
 
       function decorateStrip(step) {
         const chips = player.strip.children;
-        for (const chip of chips) chip.removeAttribute('tabindex');
         for (const p of step.parts || []) if (p.from > 0 && chips[p.from]) chips[p.from].classList.add('slv-part-start');
       }
 
@@ -693,7 +736,7 @@ export default {
         if (!life.player) return;
         if (previewing) stopPreview(false);
         const target = si;
-        const idx = mi;
+        const idx = viewIndex();
         if (shownStep === target) {
           if (!player.busy) {
             if (hint === 'next' && player.index === idx - 1) { await player.next(); return; }
@@ -717,7 +760,25 @@ export default {
           return;
         }
         if (gen !== syncGen) return;
-        loadStep(si, mi);
+        loadStep(si, viewIndex());
+      }
+
+      /** Догнать кубиком нужное положение: повороты всего кубика вперёд — с анимацией. */
+      async function showView() {
+        const gen = ++syncGen;
+        if (!life.player) return;
+        if (previewing) stopPreview(false);
+        if (shownStep !== si) loadStep(si, 0);
+        const idx = viewIndex();
+        while (life.player && player.index < idx && !player.busy
+          && isRotation(player.list[player.index]) && idx - player.index <= 2) {
+          const ok = await player.next();
+          if (!ok || life.destroyed || gen !== syncGen) return;
+        }
+        if (life.destroyed || gen !== syncGen || !life.player) return;
+        if (player.index !== idx || player.busy) player.goTo(idx);
+        applyArrows();
+        applyHighlight();
       }
 
       // ---------- действия ----------
@@ -736,10 +797,7 @@ export default {
         const step = steps[si];
         haptic.light();
         tick();
-        if (!auto) {
-          dropNote(ui.tip, true);
-          dropNote(ui.virtualNote, false);
-        }
+        if (!auto) dropNote(firstTime);
         if (mi + 1 < step.moves.length) {
           mi += 1;
           persist();
@@ -790,27 +848,97 @@ export default {
       }
 
       function tryDone() {
-        if (sess.finished) return;
+        if (sess.finished || !inTry()) return;
         const step = steps[si];
         tick();
-        syncGen += 1; // начатая анимация прежнего хода больше не нужна
-        if (previewing) stopPreview(false);
         if (si === lastStep) {
+          // Последний шаг: цель — собранный кубик, его не спутать.
+          syncGen += 1; // начатая анимация прежнего хода больше не нужна
+          if (previewing) stopPreview(false);
           mi = step.moves.length;
           if (shownStep !== si) loadStep(si, 0);
           life.player.goTo(step.moves.length);
           finishSolve(null);
           return;
         }
+        // Шаг только из поворотов всего кубика: детали не сдвинулись, сверять нечего.
+        if (leadRotations(step) >= step.moves.length) {
+          advanceTry(step);
+          return;
+        }
+        // Своими ходами цели шага достигают по-разному, а остальные детали почти всегда
+        // встают иначе, чем в плане. Дальше подсказки — для кубика как на картинке, поэтому
+        // сначала сверяем; не совпало — человек поправляет картинку, и план считается заново.
+        showCheck(step);
+      }
+
+      function advanceTry(step) {
+        if (sess.finished || steps[si] !== step || si === lastStep) return;
         haptic.light();
+        syncGen += 1;
+        if (previewing) stopPreview(false);
         si += 1;
         mi = 0;
         hintLevel = 0;
         persist();
         loadStep(si, 0);
         render({ stepChanged: true });
-        // Дальше подсказки считают, что кубик — как на картинке: пусть человек сверит.
-        stepFeedback(step, { prefix: 'Отлично! ', suffix: ' Сверьте свой кубик с картинкой.', ms: 4200 });
+        stepFeedback(step, { prefix: 'Отлично! ' });
+        // Повороты в начале нового шага кубик показывает сам — так же, как просит карточка.
+        showView();
+      }
+
+      /** Лист «Ваш кубик такой же?» после «Получилось» в «Попробую сам». */
+      function showCheck(step) {
+        const cubes = [];
+        const hold = holdOf(step.after);
+        const view = (label, v) => {
+          const fig = h('figure', { class: 'slv-check-view' });
+          const { cube } = createCube(fig, { state: step.after, size: 'sm', interactive: true, view: v, touchAction: 'pan-y' });
+          cubes.push(cube);
+          fig.appendChild(h('figcaption', {}, label));
+          return fig;
+        };
+        const chip = (c) => h('b', {}, h('span', { class: `color-dot ${c}`, 'aria-hidden': 'true' }), colorWord(c));
+        openSheet((close) => h('div', { class: 'slv-sheet slv-check', 'data-sheet': 'check' },
+          h('h2', { class: 'h2' }, 'Ваш кубик такой же?'),
+          h('p', {}, 'Дальше я подсказываю ходы для кубика как на картинке. Сравните все стороны, а не только цель шага.'),
+          h('p', { class: 'slv-check-hold', 'data-info': 'hold' }, 'Держите кубик: сверху ', chip(hold.U), ', к себе ', chip(hold.F), '.'),
+          h('div', { class: 'slv-check-views' }, view('Спереди и сверху', null), view('Сзади и снизу', BACK_VIEW)),
+          h('button', {
+            class: 'btn btn-primary btn-lg btn-block', type: 'button', 'data-action': 'check-yes',
+            onclick: () => { close(); advanceTry(step); },
+          }, icon('check'), 'Да, такой же'),
+          h('button', {
+            class: 'btn btn-secondary btn-block', type: 'button', 'data-action': 'check-fix',
+            onclick: () => { close(); fixPicture(step.after); },
+          }, icon('edit'), 'Нет — поправить картинку'),
+          h('p', { class: 'small muted' }, 'Откроется ввод кубика с этой картинкой: перекрасьте только клетки, которые у вас другие. Дальше соберём с вашего положения.'),
+          h('button', {
+            class: 'btn btn-ghost btn-block', type: 'button', 'data-action': 'check-back',
+            onclick: () => { haptic.light(); close(); },
+          }, 'Ещё не готово')),
+        'Сверим кубик с картинкой', {
+          guardContent: true, // второе касание «Получилось» не должно нажать «Да»
+          onClose: () => { for (const c of cubes.splice(0)) c.destroy(); },
+        });
+      }
+
+      /**
+       * Кубик у человека не такой, как на картинке: открыть ручной ввод с этой картинкой
+       * (повёрнутой так, как вводили кубик), чтобы перекрасить только отличия. Новый ввод
+       * начнёт сборку с исправленного кубика; «Назад» без ввода вернёт к этой же сборке.
+       */
+      function fixPicture(expected) {
+        const state = orientLike(expected, choice.state) || expected;
+        // Незаконченный черновик ручного ввода открылся бы вместо этой картинки.
+        const draft = get(DRAFT_KEY, null);
+        if (draft && typeof draft === 'object' && !draft.done) set(DRAFT_KEY, { ...draft, done: true });
+        if (ctx.session) {
+          ctx.session.cube = { state, source: 'manual', resumeOf: sess.state };
+          ctx.session.solveFix = { tryMode: sess.tryMode, at: Date.now() };
+        }
+        go('/cube/manual');
       }
 
       function stepFeedback(step, { prefix = '', suffix = '', ms = 0 } = {}) {
@@ -827,22 +955,25 @@ export default {
 
       function setTry(on) {
         haptic.select();
+        if (previewing) stopPreview(true);
+        if (!on && inTry()) settleTryHold();
         sess.tryMode = Boolean(on);
         revealed = -1;
         hintLevel = 0;
-        if (previewing) stopPreview(true);
         persist();
         render();
-        applyArrows();
-        applyHighlight();
+        showView();
+        if (on) notify('Соберите шаг сами. Потом сверим кубик с картинкой.', 'info', 3200);
       }
 
       function revealMoves() {
+        if (!inTry()) return;
         haptic.select();
+        settleTryHold();
         revealed = si;
+        persist();
         render();
-        applyArrows();
-        applyHighlight();
+        showView();
         notify('Показываю ходы этого шага. Следующий шаг снова попробуете сами.', 'info');
       }
 
@@ -855,7 +986,7 @@ export default {
         syncGen += 1;
         if (previewing) stopPreview(false);
         persist();
-        loadStep(si, 0);
+        loadStep(si, viewIndex());
         render();
         notify(learn ? 'Шаг начат заново.' : 'Начали сначала.', 'info');
       }
@@ -879,7 +1010,7 @@ export default {
         previewTimer = later(() => {
           previewTimer = null;
           stopPreview(true);
-          notify('Вернул кубик к вашему ходу.', 'info');
+          notify('Кубик снова на вашем ходу.', 'info');
         }, 900);
       }
 
@@ -891,8 +1022,8 @@ export default {
         if (life.player) {
           life.player.pause();
           if (rewind) {
-            if (shownStep !== si) loadStep(si, mi);
-            else life.player.goTo(mi);
+            if (shownStep !== si) loadStep(si, viewIndex());
+            else life.player.goTo(viewIndex());
             applyArrows();
             applyHighlight();
           }
@@ -966,7 +1097,7 @@ export default {
       // ---------- клавиатура ----------
       function onKey(e) {
         if (sess.finished || e.defaultPrevented || e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
-        if (life.sheet || document.querySelector('.sheet-backdrop')) return;
+        if (life.sheet || hasOpenSheet()) return;
         const t = e.target;
         const tag = t && t.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
@@ -1053,19 +1184,26 @@ export default {
           ui.main.setAttribute('aria-label', 'Получилось: цель шага выполнена');
         } else {
           const rot = move && isRotation(move);
-          ui.big.className = `slv-big big-move${rot ? ' rot' : ''}`;
-          ui.big.textContent = move || '✓';
+          const orient = rot && isOrient(step);
+          ui.big.className = `slv-big big-move${rot ? ' rot' : ''}${orient ? ' hold' : ''}`;
+          // Первый шаг — «как держать кубик»: без обозначения z2 (оно относительное, а как
+          // человек держит кубик после ввода, неизвестно), только значок поворота.
+          if (orient) ui.big.replaceChildren(icon('rotate'));
+          else ui.big.textContent = move || '✓';
           const part = learn ? partInfo(step, mi) : null;
-          ui.part.textContent = rot ? 'Поверните весь кубик'
-            : (part ? part.text : (move ? remainingText(plan.total - p) : 'Готово'));
-          ui.words.textContent = move ? moveWords(move) : 'Кубик собран!';
+          ui.part.textContent = orient ? 'Возьмите кубик так' : (rot ? 'Поверните весь кубик'
+            : (part ? part.text : (move ? remainingText(plan.total - p) : 'Готово')));
+          ui.words.textContent = move ? wordsFor(step, move) : 'Кубик собран!';
           ui.back.replaceChildren(icon('undo'), h('span', {}, 'Назад'));
           ui.back.dataset.action = 'back';
           ui.back.setAttribute('aria-label', 'Назад: вернуть прошлый ход');
           ui.back.disabled = sess.finished || (si === 0 && mi === 0);
-          ui.main.replaceChildren('Сделал ✓');
+          ui.main.replaceChildren('Готово ✓');
           ui.main.dataset.action = 'done';
-          ui.main.setAttribute('aria-label', move ? `Сделал ход ${move}` : 'Сделал');
+          let label = 'Готово';
+          if (orient) label = 'Готово: кубик повёрнут';
+          else if (move) label = `Готово: ход ${move} сделан`;
+          ui.main.setAttribute('aria-label', label);
         }
         ui.main.disabled = sess.finished;
 
@@ -1147,8 +1285,13 @@ export default {
         if (ui.whyBtn) ui.whyBtn.setAttribute('aria-expanded', String(show));
         if (!show) return;
         const step = steps[si];
+        // У шага «как держать кубик» объяснение решателя — поворот от положения на картинке:
+        // назовём это положение, иначе «пол-оборота» не с чего начинать.
+        const from = isOrient(step) ? holdOf(step.before) : null;
         mount(ui.explain,
           h('div', { class: 'h3' }, 'Почему так'),
+          from ? h('p', { class: 'slv-explain-from', 'data-info': 'orient-from' },
+            `На картинке кубик держат так: сверху ${colorWord(from.U)}, к себе ${colorWord(from.F)}. Если и у вас так, то:`) : null,
           step.explain ? renderMarkup(step.explain) : h('p', { class: 'muted' }, 'Просто повторяйте ходы — кубик подойдёт к цели шага.'),
           algCard(step),
           lessonLink(step));
@@ -1236,8 +1379,8 @@ export default {
             h('h2', { class: 'h2' }, 'Что случилось?'),
             h('p', { class: 'muted' }, 'Выберите, и я помогу вернуться на верный путь.'),
             h('div', { class: 'list' },
-              listButton({ title: 'Я сделал лишний ход', subtitle: 'Как его отменить', icon: 'undo', onClick: () => { haptic.select(); extra(); } }),
-              listButton({ title: 'Кубик не похож на картинку', subtitle: 'Покажите кубик заново — продолжим с нового положения', icon: 'camera', onClick: () => { haptic.select(); reenter(); } }),
+              listButton({ title: 'Сделан лишний ход', subtitle: 'Как его отменить', icon: 'undo', onClick: () => { haptic.select(); extra(); } }),
+              listButton({ title: 'Кубик не похож на картинку', subtitle: 'Поправьте картинку — продолжим с вашего положения', icon: 'edit', onClick: () => { haptic.select(); reenter(); } }),
               listButton({ title: learn ? 'Начать этот шаг заново' : 'Начать сначала', subtitle: learn ? 'Вернуться к началу шага' : 'Вернуться к первому ходу', icon: 'replay', onClick: () => { haptic.select(); restart(); } })),
             h('button', { class: 'btn btn-secondary btn-block', type: 'button', 'data-action': 'close', onclick: close }, 'Закрыть'));
           const extra = () => mount(box,
@@ -1253,10 +1396,14 @@ export default {
             h('button', { class: 'btn btn-primary btn-lg btn-block', type: 'button', 'data-action': 'ok', onclick: close }, 'Понятно'),
             backToList);
           const reenter = () => mount(box,
-            h('h2', { class: 'h2' }, 'Покажем кубик заново'),
-            h('p', {}, 'Так бывает: один лишний поворот — и картинка уже не совпадает. Отсканируйте или введите кубик ещё раз, а я продолжу с того положения, которое получится.'),
+            h('h2', { class: 'h2' }, 'Поправим картинку'),
+            h('p', {}, 'Так бывает: один лишний поворот — и картинка уже не совпадает. Откроется ввод кубика с этой картинкой: перекрасьте клетки, которые у вас другие, и я продолжу с того положения, которое получится.'),
             h('p', { class: 'small muted' }, 'Ничего не крутите, пока вводите кубик.'),
-            h('button', { class: 'btn btn-primary btn-lg btn-block', type: 'button', 'data-action': 'reenter', onclick: () => { close(); go('/cube'); } }, icon('camera'), 'Показать кубик заново'),
+            h('button', {
+              class: 'btn btn-primary btn-lg btn-block', type: 'button', 'data-action': 'fix-picture',
+              onclick: () => { close(); fixPicture(applyMoves(step.before, step.moves.slice(0, viewIndex()))); },
+            }, icon('edit'), 'Поправить картинку'),
+            h('button', { class: 'btn btn-secondary btn-block', type: 'button', 'data-action': 'reenter', onclick: () => { close(); go('/cube'); } }, icon('camera'), 'Снять или ввести кубик с нуля'),
             backToList);
           const restart = () => mount(box,
             h('h2', { class: 'h2' }, learn ? 'Начать шаг заново' : 'Начать сначала'),
@@ -1279,14 +1426,14 @@ export default {
             h('li', {}, 'Держите кубик так, как написано в карточке: какой цвет сверху и какой к себе.'),
             h('li', {}, 'Сделайте на своём кубике ход, который показан внизу крупно. Стрелка на картинке подскажет направление.'),
             autoOn
-              ? h('li', {}, 'Ходы сменяются сами. Не успеваете — нажмите паузу, а «Сделал ✓» сразу покажет следующий ход.')
-              : h('li', {}, 'Нажмите «Сделал ✓» — появится следующий ход.')),
+              ? h('li', {}, 'Ходы сменяются сами. Не успеваете — нажмите паузу, а «Готово ✓» сразу покажет следующий ход.')
+              : h('li', {}, 'Нажмите «Готово ✓» — появится следующий ход.')),
           h('div', { class: 'callout tip' },
             h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '💡'),
             h('span', {}, learn
               ? 'Ошиблись? «Назад» вернёт прошлый ход. Под кубиком — «Почему так?», «Попробую сам» и помощь, если что-то пошло не так.'
               : 'Ошиблись? «Назад» вернёт прошлый ход, а «Что-то пошло не так?» под кубиком поможет всё исправить.')),
-          h('p', { class: 'small muted' }, 'Прогресс сохраняется сам: можно закрыть приложение и продолжить позже. На компьютере: пробел или → — «Сделал», ← — «Назад».'),
+          h('p', { class: 'small muted' }, 'Прогресс сохраняется сам: можно закрыть приложение и продолжить позже. На компьютере: пробел или → — «Готово», ← — «Назад».'),
           h('button', { class: 'btn btn-primary btn-lg btn-block', type: 'button', 'data-action': 'close', onclick: close }, 'Понятно'),
           h('button', {
             class: 'btn btn-ghost btn-block', type: 'button', 'data-action': 'help-trouble',
@@ -1304,9 +1451,16 @@ export default {
       const learn = mode === 'learn';
       const heading = h('h2', { class: 'h1', tabindex: '-1' }, 'Кубик собран! 🎉');
       const cubeBox = h('div', {});
-      const lead = source === 'virtual'
+      const virtual = source === 'virtual';
+      const lead = virtual
         ? 'Виртуальный кубик собран. Теперь попробуйте так же на настоящем!'
         : (learn ? 'Вы собрали его своими руками, шаг за шагом. Так метод и запоминается.' : 'Готово — коротким путём, ход за ходом.');
+      // Виртуальный кубик собирают снова там же, где его перемешивали (/play), а не вводом
+      // настоящего кубика; настоящий — отдельной кнопкой, раз мы советуем попробовать.
+      const again = virtual
+        ? [h('button', { class: 'btn btn-primary btn-lg btn-block', type: 'button', 'data-action': 'again', onclick: () => go('/play', { scramble: '1' }) }, icon('shuffle'), 'Ещё раз на виртуальном кубике'),
+          h('button', { class: 'btn btn-secondary btn-block', type: 'button', 'data-action': 'real', onclick: () => go('/cube') }, icon('cube'), 'Собрать настоящий кубик')]
+        : [h('button', { class: 'btn btn-primary btn-lg btn-block', type: 'button', 'data-action': 'again', onclick: () => go('/cube') }, icon('shuffle'), 'Перемешать и собрать снова')];
       mount(root, h('div', { class: 'slv-final', 'data-final': 'true' },
         cubeBox,
         heading,
@@ -1315,7 +1469,7 @@ export default {
           h('div', { class: 'slv-stat', 'data-stat': 'moves' }, h('b', {}, String(moves)), h('span', {}, plural(moves, 'ход', 'хода', 'ходов'))),
           h('div', { class: 'slv-stat', 'data-stat': 'time' }, h('b', {}, formatDuration(ms)), h('span', {}, 'время'))),
         h('div', { class: 'stack-sm mt' },
-          h('button', { class: 'btn btn-primary btn-lg btn-block', type: 'button', 'data-action': 'again', onclick: () => go('/cube') }, icon('shuffle'), 'Перемешать и собрать снова'),
+          again,
           h('button', { class: 'btn btn-secondary btn-block', type: 'button', 'data-action': 'timer', onclick: () => go('/timer') }, icon('timer'), 'Засечь время'),
           h('button', { class: 'btn btn-secondary btn-block', type: 'button', 'data-action': 'learn', onclick: () => go('/learn') }, icon('book'), 'Пройти урок'))));
       const { cube } = createCube(cubeBox, { state, size: 'sm', interactive: true });

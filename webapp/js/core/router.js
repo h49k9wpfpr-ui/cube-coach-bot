@@ -40,13 +40,26 @@ export function parseHash(hash) {
   return { path, params: {}, query, route: null };
 }
 
+/**
+ * Раскодировать часть адреса. Испорченная %-последовательность (обрезанная ссылка вроде
+ * «#/learn/%E0%A4%A») не роняет приложение: остаётся как есть, и экран честно скажет,
+ * что такого урока нет.
+ */
+function decodeSegment(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 function matchPath(pattern, path) {
   const a = pattern.split('/').filter(Boolean);
   const b = path.split('/').filter(Boolean);
   if (a.length !== b.length) return null;
   const params = {};
   for (let i = 0; i < a.length; i++) {
-    if (a[i].startsWith(':')) params[a[i].slice(1)] = decodeURIComponent(b[i]);
+    if (a[i].startsWith(':')) params[a[i].slice(1)] = decodeSegment(b[i]);
     else if (a[i] !== b[i]) return null;
   }
   return params;

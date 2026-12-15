@@ -10,6 +10,7 @@ import {
 } from './config.js';
 import { createBotManager } from './bot.js';
 import { createHttpServer } from './http.js';
+import { APP_TITLE, localAppTitle } from './webapp-check.js';
 import { createLogger, silentLog } from './log.js';
 
 export const HOST = '127.0.0.1';
@@ -32,8 +33,10 @@ function listen(server, port, host) {
 
 /**
  * Собрать и запустить сервер (без запуска бота — для этого manager.boot()).
- * startServer({ port, dataDir, webappDir, fetchImpl, telegramBaseUrl, log, botOptions }) →
- *   { server, port, url, setupUrl, manager, store, close() }
+ * startServer({ port, dataDir, webappDir, fetchImpl, telegramBaseUrl, log, botOptions,
+ *   webAppProbe }) → { server, port, url, setupUrl, manager, store, close() }
+ * webAppProbe — настройки проверки адреса Mini App (см. createBotManager); запросы идут через
+ * тот же fetchImpl, поэтому в тестах с подменённым fetch наружу ничего не уходит.
  */
 export async function startServer({
   port = DEFAULT_PORT,
@@ -44,10 +47,13 @@ export async function startServer({
   timeoutMs,
   log = silentLog,
   botOptions,
+  webAppProbe,
 } = {}) {
   const store = createConfigStore(dataDir);
   const manager = createBotManager({
     store, log, fetchImpl, baseUrl: telegramBaseUrl, timeoutMs, botOptions,
+    // Тренажёр на сайте узнаём по заголовку той же папки webapp, что отдаёт /app/.
+    webAppProbe: { titles: [APP_TITLE, localAppTitle(webappDir)], ...webAppProbe },
   });
   const server = createHttpServer({ manager, webappDir, log });
   await listen(server, port, HOST);
@@ -204,6 +210,9 @@ async function main() {
     log.plain('');
     log.plain(`✅ ${name} работает: https://t.me/${after.bot?.username || ''}`);
     if (!after.webAppUrl) log.plain('   Адрес Mini App не указан — кнопки тренажёра в Telegram пока нет.');
+    else if (after.webAppWarning) {
+      log.plain('   ⚠️  Тренажёр по адресу Mini App пока не открывается — подробности на странице настройки.');
+    }
     log.plain(`   Настройки: ${app.setupUrl}`);
     log.plain(`   Тренажёр на этом компьютере: ${app.url}/app/`);
     log.plain('   Не закрывайте это окно: бот отвечает, пока оно открыто. Остановить — Ctrl+C.');

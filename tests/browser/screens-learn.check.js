@@ -21,6 +21,7 @@ import { fakeTelegramScript } from '../../scripts/fake-telegram.js';
 import { SOLVED, applyMove, applyMoves, parseMoves, invertMove } from '../../webapp/js/cube/model.js';
 import { LESSONS, NOTATION, GLOSSARY, trackHighlight } from '../../webapp/js/content/lessons.js';
 import { ALGORITHMS } from '../../webapp/js/content/algorithms.js';
+import { algDemo } from '../../webapp/js/screens/_learn-demos.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TMP = path.join(ROOT, '.tmp');
@@ -301,7 +302,8 @@ async function checkAlg(page, lesson, alg) {
   await page.waitFor(`document.querySelector(${q(card + ' .lrn-alg-demo .c3d')})`, 3000);
   check(await page.eval(`document.querySelector(${q(card + ' [data-act="alg-show"]')}).getAttribute('aria-expanded')`) === 'true', `${where}: aria-expanded`);
   const st0 = await page.eval(`__t.stateOf(document.querySelector(${q(card + ' .lrn-alg-demo')}))`);
-  check(st0 === applyMoves(YELLOW_UP, parseMoves(alg.moves).slice().reverse().map(invertMove)), `${where}: демонстрация начинается не там`);
+  // Начало — по «Когда» формулы (у «Разворота угла» — два повтора, у «Жёлтых рёбер» — U после).
+  check(st0 === algDemo(alg).start, `${where}: демонстрация начинается не там`);
   // Автопоказ доходит до собранного кубика жёлтым вверх.
   await page.waitFor(`__t.stateOf(document.querySelector(${q(card + ' .lrn-alg-demo')})) === ${q(YELLOW_UP)} && !document.querySelector(${q(card + ' .c3d-busy')})`, 12000).catch(() => {});
   check(await page.eval(`__t.stateOf(document.querySelector(${q(card + ' .lrn-alg-demo')}))`) === YELLOW_UP, `${where}: демонстрация не пришла к собранному кубику жёлтым вверх`);
@@ -500,7 +502,7 @@ async function scenarioLessons(page) {
   check(s0.rows === LESSONS.length, `список: ${s0.rows} строк`);
   check(s0.next.length === 1 && s0.next[0] === LESSONS[0].id, `список: «Следующий» ${s0.next}`);
   check(['Основы', 'Метод для начинающих', 'Дальше', 'Справка'].every((g) => s0.groups.includes(g)), `список: группы ${s0.groups}`);
-  for (let i = 1; i <= 8; i++) check(s0.steps.some((t) => t.includes(`Шаг ${i}`)), `список: нет «Шаг ${i}»`);
+  for (let i = 1; i <= 8; i++) check(s0.steps.some((t) => t.includes(`Этап ${i}`)), `список: нет «Этап ${i}»`);
   check(s0.steps.every((t) => /\d+\sмин/.test(t)), 'список: у урока нет длительности');
   check(s0.checks === 0 && s0.bar === '0', 'список: у новичка есть пройденные уроки');
   await shot(page, 'list-390-new');
@@ -612,7 +614,7 @@ async function scenarioAlgs(page) {
     gloss: document.querySelectorAll('#screen .algs-gloss dt').length })`);
   check(info.cards.join() === ALGORITHMS.map((a) => a.id).join(), `шпаргалка: формулы ${info.cards}`);
   check(info.stages.join() === 'daisy,cross,corners,middle,yellowCross,yellowEdges,yellowCornersPos,yellowCornersOrient', `шпаргалка: этапы ${info.stages}`);
-  check(info.heads[2] === 'Шаг 3 · Белые углы', `шпаргалка: заголовок этапа ${info.heads[2]}`);
+  check(info.heads[2] === 'Этап 3 · Белые углы', `шпаргалка: заголовок этапа ${info.heads[2]}`);
   check(info.nota.join() === NOTATION.map((n) => n.move).join(), 'шпаргалка: нотация не вся');
   check(info.gloss === GLOSSARY.length, 'шпаргалка: словарик не весь');
   await shot(page, 'algs-390-top');
@@ -623,8 +625,7 @@ async function scenarioAlgs(page) {
     check(text.includes(alg.name) && text.includes(alg.when) && text.includes(alg.mnemonic), `шпаргалка ${alg.id}: текст карточки`);
     await page.click(`${card} [data-act="show"]`);
     await page.waitFor('document.querySelector(".sheet .c3d")', 3000);
-    const start = applyMoves(YELLOW_UP, parseMoves(alg.moves).slice().reverse().map(invertMove));
-    check(await page.eval('__t.stateOf(document.querySelector(".sheet"))') === start, `шпаргалка ${alg.id}: старт демонстрации`);
+    check(await page.eval('__t.stateOf(document.querySelector(".sheet"))') === algDemo(alg).start, `шпаргалка ${alg.id}: старт демонстрации`);
     check(await page.eval('window.__tg.backButton.visible'), `шпаргалка ${alg.id}: нет «Назад» при открытом листе`);
     await page.waitFor(`__t.stateOf(document.querySelector(".sheet")) === ${q(YELLOW_UP)} && !document.querySelector('.sheet .c3d-busy')`, 12000).catch(() => {});
     check(await page.eval('__t.stateOf(document.querySelector(".sheet"))') === YELLOW_UP, `шпаргалка ${alg.id}: кубик не пришёл к собранному жёлтым вверх`);
@@ -848,8 +849,7 @@ async function scenarioReducedMotionAndLabels(page) {
 }
 
 function algStart(id) {
-  const alg = ALGORITHMS.find((a) => a.id === id);
-  return applyMoves(YELLOW_UP, parseMoves(alg.moves).slice().reverse().map(invertMove));
+  return algDemo(ALGORITHMS.find((a) => a.id === id)).start;
 }
 
 /** Многократные переходы туда-обратно: нет ошибок, кубики и наблюдатели не копятся. */

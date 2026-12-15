@@ -526,6 +526,10 @@ function robustCentroid(labs) {
  * pieces = true — цвета сложились в настоящие детали кубика (каждая ровно один раз);
  * false — не сложились (чаще всего грань снята повёрнутой или кубик собран неправильно):
  * тогда state — «как увидено», а наклейки, мешающие деталям, помечены уверенностью < 0,3.
+ * nearest: string[54] — цвет, ближайший к каждой наклейке самой по себе (без ограничений;
+ * у центров — их название): где nearest[i] ≠ state[i], назначение «по 9» или детали
+ * поменяли увиденный цвет — такую клетку стоит показать человеку. alternative: string[54] —
+ * ближайший цвет, отличный от state[i] (что предложить вместо выбранного).
  * options.refineFaces = false — не подстраивать свет каждой грани (для сравнения в тестах);
  * options.pieces = false — не использовать детали (только «по 9 каждого цвета»).
  */
@@ -671,8 +675,18 @@ export function classifyStickers(samples54, options = {}) {
       });
     }
   }
+  // 7. Для проверки человеком: каждая наклейка сама по себе, без ограничений «по 9» и деталей.
+  //    Ограничения обычно точнее, но одна неверно увиденная наклейка может «сдвинуть» цвет
+  //    другой; nearest показывает, где назначение разошлось с тем, что видно на снимке, а
+  //    alternative — какой цвет предложить человеку вместо выбранного.
+  const ranked = cost.map((row) => COLORS.map((c, k) => [c, row[k]]).sort((a, b) => a[1] - b[1]));
+  const nearest = assign.map((c, i) => (fixed.has(i) ? c : ranked[i][0][0]));
+  const alternative = assign.map((c, i) => {
+    const alt = ranked[i].find(([x]) => x !== c);
+    return alt ? alt[0] : c;
+  });
   return {
-    state: assign.join(''), confidence, whiteBalance: wb.method, pieces: Boolean(pieces),
+    state: assign.join(''), confidence, whiteBalance: wb.method, pieces: Boolean(pieces), nearest, alternative,
   };
 }
 

@@ -36,10 +36,14 @@ const CSS = `
 .slv-line .slv-stage-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slv-progress { margin-top: 6px; background: color-mix(in srgb, var(--text) 10%, transparent); }
 
-/* Подсказки сверху */
-.slv-note { font-size: 15px; align-items: center; padding-top: 6px; padding-bottom: 6px; }
-.slv-note .slv-note-text { flex: 1; min-width: 0; padding: 4px 0; }
-.slv-note .slv-note-close { margin-right: -8px; color: var(--hint); }
+/* Памятка в нижней панели (до первого «Готово»): над ходом, не отнимает места у кубика */
+.slv-note {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 0 0 10px; padding: 0 0 0 12px;
+  border-radius: 14px; background: var(--accent-soft); color: var(--text); font-size: 14px; line-height: 1.3;
+}
+.slv-note .slv-note-ico { flex: 0 0 auto; font-size: 18px; line-height: 1; }
+.slv-note .slv-note-text { flex: 1; min-width: 0; padding: 5px 0; }
+.slv-note .slv-note-close { flex: 0 0 44px; color: var(--hint); }
 
 /* Карточка шага */
 .slv-step { display: flex; flex-direction: column; gap: 10px; }
@@ -80,12 +84,9 @@ const CSS = `
 /* размер кубика подбирает экран (целиком над нижней панелью); это — до первого замера */
 .slv-cube .cube-stage { max-width: min(300px, 34vh); }
 .slv-cube .player-strip { min-height: 48px; padding-left: 4px; padding-right: 4px; }
-.slv-cube .player-strip .move { pointer-events: none; }
 .slv-cube .player-strip .move.slv-part-start { margin-left: 10px; }
 .slv.slv-hide-moves .slv-cube .player-strip { visibility: hidden; }
 .slv.slv-nostrip .slv-cube .player-strip { display: none; }
-/* текущий поворот всего кубика в ленте — тоже «текущий» (общий .move.rotation перебивает фон) */
-.slv-cube .player-strip .move.rotation.current { background: var(--accent); color: var(--accent-text); }
 
 /* Кнопки под кубиком */
 .slv-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -94,6 +95,7 @@ const CSS = `
 .slv-tools .btn[aria-pressed="true"], .slv-tools .btn[aria-expanded="true"] { background: var(--accent); color: var(--accent-text); }
 
 .slv-explain { display: flex; flex-direction: column; gap: 10px; }
+.slv-explain .slv-explain-from { margin: 0; font-size: 15px; color: var(--hint); }
 .slv-explain .prose { font-size: 15px; }
 .slv-alg { padding: 12px; border-radius: var(--radius-sm); background: var(--bg2); display: flex; flex-direction: column; gap: 6px; }
 .slv-alg .alg-text { overflow-wrap: anywhere; }
@@ -191,6 +193,15 @@ const CSS = `
 
 /* Листы */
 .slv-sheet { display: flex; flex-direction: column; gap: 12px; }
+/* Сверка кубика с картинкой после «Получилось» */
+.slv-check-hold { font-size: 15px; line-height: 1.5; }
+.slv-check-hold b { white-space: nowrap; }
+.slv-check-hold .color-dot { display: inline-block; vertical-align: -2px; margin-right: 5px; }
+.slv-check-views { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.slv-check-view { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0;
+  padding: 8px 4px 6px; border-radius: var(--radius-sm); background: var(--bg2); }
+.slv-check-view .cube-stage { width: 100%; max-width: 170px; }
+.slv-check-view figcaption { font-size: 13px; color: var(--hint); text-align: center; }
 .slv-sheet .h2, .slv-sheet p { margin: 0; }
 .slv-sheet .lead { font-size: 16px; }
 .slv-stage-list .list-item { min-height: 52px; }

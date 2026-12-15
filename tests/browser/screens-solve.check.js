@@ -3,12 +3,13 @@
 // Порт 8804. Скриншоты — .tmp/screens-solve-*.png. Код выхода 1 при любой ошибке.
 //
 // Что проверяется:
-//  - полная сборка в режиме learn нажатиями «Сделал»: после КАЖДОГО хода состояние 3D-кубика
+//  - полная сборка в режиме learn нажатиями «Готово»: после КАЖДОГО хода состояние 3D-кубика
 //    равно состоянию решателя, на границе шагов — step.after, в конце — собранный кубик;
 //    крупный ход, его описание, часть шага («Пиф-паф — 2-й раз из 3»), счётчик, «как держать»,
 //    сохранение 'solveSession' после каждого хода; финал и countSolve('guided') ровно один раз;
 //  - «Показать весь шаг», «Почему так?», «Назад» через границу шагов, клавиатура (пробел,
-//    Enter, ←, →), «Попробую сам» с лестницей подсказок, «Покажи ходы», «Получилось ✓»,
+//    Enter, ←, →), «Попробую сам» с лестницей подсказок, «Покажи ходы», «Получилось ✓» и
+//    сверка кубика с картинкой («Да, такой же»),
 //    лист этапов с переходом в урок, лист «Что-то пошло не так?», справка;
 //  - уход с экрана и возвращение (много раз): нет утечек кубиков, листов и слушателей;
 //  - перезагрузка посреди сборки и продолжение по /solve?resume=1 с того же хода;
@@ -27,7 +28,9 @@ import {
   SOLVED, applyMoves, randomScramble, mulberry32, isSolved, isRotation, invertMoves,
 } from '../../webapp/js/cube/model.js';
 import { solveBeginner } from '../../webapp/js/cube/solver-beginner.js';
-import { partInfo, moveWords, focusText, colorWord, STEPPER, stepperIndex, splitGoal } from '../../webapp/js/screens/_solve-plan.js';
+import {
+  partInfo, moveWords, focusText, colorWord, STEPPER, stepperIndex, splitGoal, orientWords, leadRotations,
+} from '../../webapp/js/screens/_solve-plan.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TMP = path.join(ROOT, '.tmp');
@@ -70,7 +73,7 @@ const READ = `(() => {
     hash: location.hash,
     has: Boolean(s),
     si: s ? s.stepIndex : null, mi: s ? s.moveIndex : null, pos: s ? s.pos : null, total: s ? s.total : null,
-    shown: s ? s.shownStep : null, pi: s ? s.playerIndex : null, busy: s ? s.busy : null,
+    shown: s ? s.shownStep : null, pi: s ? s.playerIndex : null, vi: s ? s.viewIndex : null, busy: s ? s.busy : null,
     cube: s ? s.cubeState : null, fin: s ? s.finished : null, final: s ? Boolean(s.final) : false,
     prev: s ? s.previewing : null, tryA: s ? s.tryActive : null, hint: s ? s.hintLevel : null,
     big: q('.slv-big'), words: q('.slv-words'), part: q('.slv-part'), count: q('.slv-count'),
@@ -128,7 +131,8 @@ async function until(page, fn, what, timeout = 8000) {
   throw new Error(`не дождались: ${what} (последнее: si=${last && last.si} mi=${last && last.mi} pi=${last && last.pi} shown=${last && last.shown} busy=${last && last.busy} hash=${last && last.hash})`);
 }
 
-const synced = (s) => s.has && !s.busy && (s.final || (s.shown === s.si && s.pi === s.mi));
+// В «Попробую сам» картинка — уже после поворотов кубика в начале шага (viewIndex ≥ mi).
+const synced = (s) => s.has && !s.busy && (s.final || (s.shown === s.si && s.pi === (s.vi == null ? s.mi : s.vi)));
 const settle = (page, timeout) => until(page, synced, 'кубик догнал экран', timeout);
 
 async function click(page, selector) {
@@ -170,6 +174,7 @@ function takeErrors(page, label) {
 
 function expectedPart(step, mi) {
   const move = step.moves[mi];
+  if (step.stage === 'orient' && isRotation(move)) return 'Возьмите кубик так';
   if (isRotation(move)) return 'Поверните весь кубик';
   const p = partInfo(step, mi);
   return p ? p.text : '';
@@ -183,8 +188,10 @@ function verifyPosition(s, label, steps = STEPS, offsets = OFFSETS, total = TOTA
   const expected = applyMoves(step.before, step.moves.slice(0, s.mi));
   check(s.cube === expected, `${label}: кубик на экране не совпадает с решателем (шаг ${s.si}, ход ${s.mi})`);
   if (s.mi === 0 && s.si > 0) check(s.cube === steps[s.si - 1].after, `${label}: на границе шагов кубик не равен step.after (шаг ${s.si - 1})`);
-  check(s.big === move, `${label}: крупный ход «${s.big}», ждали «${move}»`);
-  check(s.words === moveWords(move), `${label}: описание хода «${s.words}»`);
+  // Шаг «как держать кубик»: вместо относительного z2 — значок и каким кубик должен стать.
+  const orient = learn && step.stage === 'orient' && isRotation(move);
+  check(orient ? s.big === '' : s.big === move, `${label}: крупный ход «${s.big}», ждали «${orient ? '(значок)' : move}»`);
+  check(s.words === (orient ? orientWords(step) : moveWords(move)), `${label}: описание хода «${s.words}»`);
   if (learn) check(s.part === expectedPart(step, s.mi), `${label}: часть «${s.part}», ждали «${expectedPart(step, s.mi)}»`);
   check(s.count === `Ход ${offsets[s.si] + s.mi + 1} из ${total}`, `${label}: счётчик «${s.count}»`);
   const g = splitGoal(step.goal);
@@ -222,11 +229,11 @@ async function learnFullSolve(page) {
   check(await page.eval(`document.querySelector('.slv-stepper .slv-cell.current') === document.querySelectorAll('.slv-stepper .slv-cell')[0]`), 'learn: текущий этап не первый');
   check(/Этап 1 из 8/.test(await page.eval(`document.querySelector('.slv-stage-name').textContent`)), 'learn: нет «Этап 1 из 8»');
   check(await page.eval(`window.__tg.count('enableClosingConfirmation')`) >= 1, 'learn: не включено подтверждение закрытия');
-  check(s.mainDisabled === false && /Сделал/.test(s.main), 'learn: нет активной кнопки «Сделал»');
+  check(s.mainDisabled === false && s.main === 'Готово ✓', `learn: нет активной кнопки «Готово ✓» (${s.main})`);
   check(await page.eval(`document.querySelector('[data-action="back"]').disabled`), 'learn: «Назад» на первом ходу должна быть неактивна');
   await page.waitFor(`getComputedStyle(document.getElementById('screen')).transform === 'none'`, 3000); // анимация появления экрана
   check(await page.eval(`(() => { const r = document.querySelector('.slv-deck').getBoundingClientRect(); return Math.abs(r.bottom - innerHeight) < 2; })()`),
-    'learn: нижняя панель с «Сделал» не прижата к низу экрана');
+    'learn: нижняя панель с «Готово» не прижата к низу экрана');
   // Крупные кнопки
   const small = await page.eval(`[...document.querySelectorAll('.slv button, .topbar-actions button')].filter((b) => b.offsetParent && !b.closest('.player-strip'))
     .map((b) => { const r = b.getBoundingClientRect(); return { a: b.dataset.action || b.textContent.trim().slice(0, 20), w: Math.round(r.width), h: Math.round(r.height) }; })
@@ -248,6 +255,8 @@ async function learnFullSolve(page) {
   await until(page, (x) => x.sheets === 0, 'справка закрылась');
 
   // Лист этапов: тап по третьему кружку, переключение этапа, «Открыть урок»
+  // (как человек — когда закрытый лист справки уже ушёл: уходя, он ещё ловит касания).
+  await page.waitFor("!document.querySelector('.sheet-closing')", 2000).catch(() => {});
   await page.eval(`(() => { const b = document.querySelector('.slv-stepper'); b.scrollIntoView({ block: 'center' }); return true; })()`);
   const box = await page.eval(`(() => { const r = document.querySelector('.slv-stepper').getBoundingClientRect(); return { x: r.left + r.width * (2.5 / 8), y: r.top + r.height / 2 }; })()`);
   for (const type of ['mousePressed', 'mouseReleased']) {
@@ -338,7 +347,7 @@ async function learnFullSolve(page) {
       await shot(page, 'learn-undo');
       await click(page, '[data-action="done"]');
       const r = await settle(page);
-      check(r.si === undoStep && r.mi === 0, 'undo: «Сделал» не вернул на следующий шаг');
+      check(r.si === undoStep && r.mi === 0, 'undo: «Готово» не вернул на следующий шаг');
       continue;
     }
 
@@ -410,16 +419,29 @@ async function learnFullSolve(page) {
       check(await page.eval(`!document.querySelector('[data-action="hint-3"]').disabled`), 'try: третья ступень недоступна после второй');
       await page.eval(`document.querySelector('.slv-hints').scrollIntoView({ block: 'center' }), true`);
       await shot(page, 'learn-try');
+      // «Получилось» → сверка кубика с картинкой (кубик step.after с двух сторон); шаг пока тот же
       await click(page, '[data-action="got-it"]');
+      t = await until(page, (x) => x.sheets === 1, 'лист сверки кубика');
+      const chk = await page.eval(`(() => { const sh = document.querySelector('.sheet [data-sheet="check"]');
+        return sh && { text: sh.textContent, cubes: sh.querySelectorAll('.c3d').length, states: [...sh.querySelectorAll('.cube-stage')].length }; })()`);
+      check(chk && /Ваш кубик такой же\?/.test(chk.text) && chk.cubes === 2, `try: нет листа сверки с двумя кубиками: ${chk && chk.text.slice(0, 60)}`);
+      check(t.si === tryStep, 'try: «Получилось» перешёл к следующему шагу до сверки');
+      await shot(page, 'learn-try-check');
+      await page.sleep(400); // кнопки листа сверки первые 350 мс не нажимаются (двойное касание)
+      await click(page, '.sheet [data-action="check-yes"]');
       t = await settle(page);
-      check(t.si === tryStep + 1 && t.mi === 0 && t.cube === step.after, `try: «Получилось» не перешёл к step.after (${t.si}/${t.mi})`);
+      const nextStep = STEPS[tryStep + 1];
+      const nextView = applyMoves(nextStep.before, nextStep.moves.slice(0, leadRotations(nextStep)));
+      check(t.si === tryStep + 1 && t.mi === 0 && nextStep.before === step.after && t.cube === nextView,
+        `try: «Да, такой же» не перешёл к следующему шагу (${t.si}/${t.mi}) или картинка не в хвате карточки`);
+      check(t.cubes === 1 && t.sheets === 0, `try: после сверки кубиков ${t.cubes}, листов ${t.sheets}`);
       check(t.tryA && t.hint === 0, 'try: на следующем шаге режим «Попробую сам» не сохранился');
       check(t.notice && /Отлично|Этап/.test(t.notice), `try: нет похвалы (${t.notice})`);
       lastTryNote = t.notice;
       // «Покажи ходы» на следующем шаге — пройдём его по ходам
       await click(page, '[data-action="reveal"]');
       t = await read(page);
-      check(!t.tryA && /Сделал/.test(t.main) && t.stripVisible, 'try: «Покажи ходы» не показал ходы');
+      check(!t.tryA && t.main === 'Готово ✓' && t.stripVisible, 'try: «Покажи ходы» не показал ходы');
       verifyPosition(t, 'try reveal');
       continue;
     }
@@ -476,7 +498,7 @@ async function learnFullSolve(page) {
     await click(page, '[data-action="done"]');
     counters.moves += 1;
     const after = await page.eval(`window.__tg.calls.filter((c) => c[0] === 'haptic.impact' && c[1] === 'light').length`);
-    check(after > before, `${label}: нет вибрации на «Сделал»`);
+    check(after > before, `${label}: нет вибрации на «Готово»`);
     if (s.mi === step.moves.length - 1 && s.si < STEPS.length - 1) {
       const n = await until(page, (x) => x.notice && /Готово|Этап/.test(x.notice), 'похвала после шага', 3000).catch(() => null);
       check(n && /Готово|Этап/.test(n.notice), `${label}: после шага нет «Готово: …» (${n && n.notice})`);
@@ -558,6 +580,13 @@ async function finaleButtons(page, view, scheme, shotPrefix) {
     if (s.final) break;
     await click(page, '[data-action="got-it"]');
     await page.sleep(30);
+    // Шаг с ходами по граням — сначала сверка кубика с картинкой
+    if (await page.eval(`Boolean(document.querySelector('.sheet [data-action="check-yes"]'))`)) {
+      if (i === 2) await shot(page, `${shotPrefix}-check`);
+      await page.sleep(400); // кнопки листа сверки первые 350 мс не нажимаются
+      await click(page, '.sheet [data-action="check-yes"]');
+      await until(page, (x) => x.sheets === 0, 'лист сверки закрылся');
+    }
   }
   s = await until(page, (x) => x.final, 'финал после «Получилось»', 6000);
   check(isSolved(s.cube), `${shotPrefix}: в финале кубик не собран`);
@@ -702,7 +731,7 @@ async function edgeStates(page) {
     return { virtual, at, again, fresh, leftCubes, title: window.__title, sheets: document.querySelectorAll('.sheet-backdrop').length };
   })()`);
   check(direct.virtual, 'virtual: нет пометки «Собираем виртуальный кубик»');
-  check(direct.at[1] === 3 || direct.at[0] > 0, `session: три «Сделал» дали ${direct.at}`);
+  check(direct.at[1] === 3 || direct.at[0] > 0, `session: три «Готово» дали ${direct.at}`);
   check(JSON.stringify(direct.again) === JSON.stringify(direct.at), `session: повторный вход с тем же ctx.session.cube не продолжил (${direct.again} ≠ ${direct.at})`);
   check(direct.fresh[0] === 0 && direct.fresh[1] === 0 && direct.fresh[2] > 0, 'session: новый кубик из ctx.session не начал новую сборку');
   check(direct.leftCubes === 0, `cleanup: после уборки осталось ${direct.leftCubes} кубиков`);
@@ -788,7 +817,7 @@ try {
   server.close();
 }
 
-console.log(`Кубик: ${STEPS.length} шагов, ${TOTAL} ходов. Нажатий: ${counters.clicks}, клавиш: ${counters.keys}, ходов «Сделал»: ${counters.moves}, загрузок: ${counters.navigations}, скриншотов: ${counters.screenshots}. ${((Date.now() - t0) / 1000).toFixed(1)} с`);
+console.log(`Кубик: ${STEPS.length} шагов, ${TOTAL} ходов. Нажатий: ${counters.clicks}, клавиш: ${counters.keys}, ходов «Готово»: ${counters.moves}, загрузок: ${counters.navigations}, скриншотов: ${counters.screenshots}. ${((Date.now() - t0) / 1000).toFixed(1)} с`);
 for (const n of notes) console.log('  заметка: ' + n);
 if (failures.length) {
   console.log(`\n✗ screens-solve: ${failures.length} ошибок`);

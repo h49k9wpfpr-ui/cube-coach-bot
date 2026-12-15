@@ -73,6 +73,10 @@ html, body {
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior-y: none;
 }
+/* Увеличить двумя пальцами можно (масштаб в index.html не запрещён), а двойное касание
+   не увеличивает страницу: быстрые нажатия на кнопки не «прыгают». Кубики забирают жесты
+   сами (touch-action у .c3d). */
+html { touch-action: manipulation; }
 
 body { min-height: var(--tg-viewport-stable-height, 100vh); }
 
@@ -113,16 +117,22 @@ img, svg { display: block; }
 }
 .topbar-title {
   flex: 1;
+  min-width: 0;
   margin: 0 8px;
-  font-size: 19px;
+  /* На узком экране (320 px) — мельче и до двух строк: длинное название не обрезается посреди слова. */
+  font-size: clamp(16px, 4.9vw, 19px);
+  line-height: 1.2;
   font-weight: 700;
   letter-spacing: -0.01em;
-  white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 .topbar-back {
-  width: 40px; height: 40px;
+  width: 44px; height: 44px; flex: 0 0 44px;
   border: 0; border-radius: 50%;
   background: transparent;
   display: grid; place-items: center;
@@ -131,8 +141,9 @@ img, svg { display: block; }
 .topbar-back:active { background: var(--accent-soft); }
 .topbar-actions { display: flex; gap: 4px; }
 .topbar-actions .icon-btn { color: var(--accent); }
-/* В Telegram есть своя кнопка «Назад» в шапке — дублировать не нужно. */
-.tg .topbar-back { display: none; }
+/* В Telegram есть системная кнопка «Назад» — дублировать не нужно. В старых клиентах (6.0)
+   её нет, и тогда работает своя (класс tg-native-back ставит core/telegram.js). */
+.tg-native-back .topbar-back { display: none; }
 
 .screen {
   flex: 1;
@@ -316,7 +327,7 @@ a.list-item { color: inherit; text-decoration: none; }
   background: var(--accent-soft); color: var(--accent);
 }
 .badge.success { background: var(--success-soft); color: var(--success); }
-.badge.warn { background: var(--warning-soft); color: #9a6a00; }
+.badge.warn { background: var(--warning-soft); color: color-mix(in srgb, var(--warning) 55%, var(--text)); }
 .badge.danger { background: var(--danger-soft); color: var(--danger); }
 
 .segmented {
@@ -327,7 +338,7 @@ a.list-item { color: inherit; text-decoration: none; }
   flex: 1; min-height: 38px; border: 0; border-radius: 9px;
   background: transparent; font-weight: 600; font-size: 14px; color: var(--hint);
 }
-.segmented button[aria-pressed="true"] { background: var(--section); color: var(--text); box-shadow: var(--shadow); }
+.segmented button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); box-shadow: var(--shadow); }
 
 .switch { position: relative; width: 51px; height: 31px; flex: 0 0 51px; }
 .switch input { opacity: 0; width: 100%; height: 100%; margin: 0; position: absolute; inset: 0; cursor: pointer; z-index: 1; }
@@ -341,12 +352,15 @@ a.list-item { color: inherit; text-decoration: none; }
 }
 .switch input:checked + span { background: var(--success); }
 .switch input:checked + span::after { transform: translateX(20px); }
+.switch input:disabled { cursor: not-allowed; }
+.list-item.is-disabled { cursor: default; }
+.list-item.is-disabled .list-title, .list-item.is-disabled .list-icon, .list-item.is-disabled .switch { opacity: 0.5; }
 .switch input:focus-visible + span { outline: 3px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 2px; }
 
 input[type="range"] { width: 100%; accent-color: var(--accent); }
 
 /* ---------- Прогресс ---------- */
-.progress { height: 8px; border-radius: 999px; background: var(--bg2); overflow: hidden; }
+.progress { height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--text) 12%, transparent); overflow: hidden; }
 .progress > i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width 400ms ease; }
 .card-accent .progress { background: color-mix(in srgb, var(--accent-text) 25%, transparent); }
 .card-accent .progress > i { background: var(--accent-text); }
@@ -380,6 +394,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .move.done { color: var(--hint); }
 .move.current { background: var(--accent); color: var(--accent-text); transform: scale(1.08); }
 .move.rotation { font-style: italic; background: var(--warning-soft); }
+/* Текущий ход заметен и среди поворотов всего кубика (x, y, z). */
+.move.rotation.current { background: var(--accent); color: var(--accent-text); }
 .alg-text { font-family: var(--mono); font-weight: 700; font-size: 18px; letter-spacing: 0.02em; }
 .big-move {
   font-family: var(--mono); font-weight: 800; font-size: 44px; line-height: 1;
@@ -418,41 +434,52 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
   touch-action: manipulation;
 }
 .movepad button:active { background: var(--accent); color: var(--accent-text); }
+.movepad button:disabled { opacity: 0.4; box-shadow: none; cursor: default; pointer-events: none; }
 .movepad button.rot { background: var(--warning-soft); box-shadow: none; font-style: italic; }
 
 /* Проигрыватель */
-.player-controls { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.player-controls { display: flex; align-items: center; justify-content: center; gap: clamp(6px, 2.5vw, 10px); }
 .player-strip { display: flex; gap: 6px; overflow-x: auto; padding: 4px 2px 8px; scroll-snap-type: x proximity; scrollbar-width: none; }
 .player-strip::-webkit-scrollbar { display: none; }
 .player-strip .move { flex: 0 0 auto; scroll-snap-align: center; }
 
-/* ---------- Нижний лист и тост ---------- */
-.sheet-backdrop {
+/* ---------- Нижний лист и тост ----------
+   .sheet-layer / .sheet-box — оформление; .sheet-backdrop / .sheet — открытый лист.
+   Уходящий лист (.sheet-closing) ещё ~200 мс ловит касания, пока доигрывает анимацию. */
+.sheet-layer {
   position: fixed; inset: 0; z-index: 50;
   background: rgba(0, 0, 0, 0.38);
   display: flex; align-items: flex-end; justify-content: center;
-  animation: fade-in 160ms ease-out;
 }
-.sheet {
+.sheet-backdrop { animation: fade-in 160ms ease-out; }
+.sheet-closing { animation: fade-out 200ms ease-in forwards; }
+.sheet-box {
   width: 100%; max-width: 720px; max-height: 88vh; overflow: auto;
   background: var(--bg); color: var(--text);
   border-radius: 20px 20px 0 0;
   padding: 10px var(--pad) calc(var(--pad) + var(--safe-bottom));
-  animation: sheet-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
+.sheet { animation: sheet-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.sheet-closing .sheet-box { animation: sheet-out 200ms ease-in forwards; }
 .sheet-grip { width: 38px; height: 5px; border-radius: 999px; background: var(--separator); margin: 0 auto 12px; }
 @keyframes sheet-in { from { transform: translateY(40px); opacity: 0.4; } to { transform: none; opacity: 1; } }
+@keyframes sheet-out { from { transform: none; } to { transform: translateY(48px); } }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
 
+/* Тост: ширина по тексту, касания проходят насквозь; пока открыт лист — сверху, над листом. */
 .toast {
   position: fixed; left: 50%; bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 16px); z-index: 60;
   transform: translateX(-50%);
+  width: max-content;
   max-width: min(92vw, 520px);
   padding: 12px 16px; border-radius: 14px;
   background: color-mix(in srgb, var(--text) 92%, transparent); color: var(--bg);
   font-weight: 600; font-size: 15px; box-shadow: var(--shadow);
+  pointer-events: none;
   animation: toast-in 200ms ease-out;
 }
+html.sheet-open .toast { top: calc(var(--safe-top) + 12px); bottom: auto; }
 @keyframes toast-in { from { transform: translate(-50%, 10px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
 
 /* ---------- Пустые состояния и ошибки ---------- */
