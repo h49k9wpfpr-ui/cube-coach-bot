@@ -178,8 +178,10 @@ async function main() {
         check(await page.eval('location.hash') === '#/solve?mode=fast', 'хаб: после двойного тапа по режиму адрес ' + await page.eval('location.hash'));
         check(await hapticCount('haptic.select') - sel0 === 1, 'хаб: режим выбран дважды ' + (await hapticCount('haptic.select') - sel0));
 
-        // Собранный кубик собирать нечего — карточки нет.
+        // Собранный кубик собирать нечего — карточки нет (начатой сборки тоже нет).
         const solved = await cubeOf('');
+        await open('/cube'); // уйти с экрана сборки: он сохраняет сессию, уходя
+        await setStore('solveSession', null);
         await setStore('cube', { state: solved, at: Date.now() });
         await open('/cube');
         await wait('document.querySelectorAll(".hub-opt").length === 4');
@@ -190,7 +192,13 @@ async function main() {
         await open('/cube');
         await wait('document.querySelectorAll(".hub-opt").length === 4');
         check(!(await count('.hub-last')), 'хаб: карточка для уже собранного с помощником кубика');
+        // Не дособрали — «Начатая сборка» с «Продолжить сборку».
         await setStore('solveSession', { state: S, mode: 'learn', finished: false });
+        await open('/cube');
+        await wait('document.querySelector(".hub-resume")');
+        check(/Начатая сборка/.test(await text('.hub-resume')) && await count('.hub-resume [data-act="resume"]') === 1,
+          'хаб: карточка незаконченной сборки ' + await text('.hub-resume'));
+        await setStore('solveSession', null);
         await open('/cube');
         await wait('document.querySelector(".hub-last")');
         check(/Сохранён [^.\s]/.test(await text('.hub-last')), 'хаб: подпись свежего кубика ' + await text('.hub-last'));
@@ -243,8 +251,8 @@ async function main() {
         await sleep(450);
         await page.click('[data-act="did"]');
         await wait(`document.querySelectorAll('.scr-strip .move.done').length === 1`, 4000);
-        // После первого хода новая формула не подходит к кубику в руках — кнопки нет, макет не прыгает.
-        check(!(await newVisible()), 'перемешивание: «Другая формула» видна после хода');
+        // После первого хода новая формула не подходит к кубику в руках — только «Начать заново» (с вопросом), макет не прыгает.
+        check(await newVisible() && /Начать заново/.test(await text('[data-act="new-scramble"]')), 'перемешивание: после хода нет «Начать заново»');
         const top1 = await page.eval(`document.querySelector('.scr-top').getBoundingClientRect().height`);
         check(Math.abs(top1 - top0) < 1, `перемешивание: строка счётчика прыгнула ${top0} → ${top1}`);
         // «Назад» напоминает вернуть ход на кубике — в карточке хода, не всплывающим окном над кнопками.
@@ -263,7 +271,7 @@ async function main() {
         check(!(await page.eval('window.__tg.backButton.visible')), 'перемешивание: «Назад» Telegram осталась на хабе');
         check(!(await count('.c3d')), 'перемешивание: 3D-кубик не убран');
 
-        // Двойной тап «Сделал» без анимации — ровно один ход.
+        // Двойной тап «Готово» без анимации — ровно один ход.
         await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
         await page.click('.hub-opt[data-opt="scramble"]');
         await wait('document.querySelector(".scr .c3d")');

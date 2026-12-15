@@ -8,15 +8,17 @@ import {
 } from './telegram.js';
 import { checkWebAppUrl, maskToken, tokenProblem } from './config.js';
 import { silentLog } from './log.js';
+import { probeWebApp, publicCheck } from './webapp-check.js';
 
 export const COMMANDS = [
   { command: 'start', description: 'Открыть тренажёр' },
   { command: 'help', description: 'Как пользоваться' },
-  { command: 'scramble', description: 'Случайная скрамбл-формула' },
+  { command: 'scramble', description: 'Формула, чтобы перемешать кубик' },
 ];
 
 export const MENU_BUTTON_TEXT = 'Кубик';
 export const OPEN_BUTTON_TEXT = '🧩 Открыть тренажёр';
+export const SCRAMBLE_BUTTON_TEXT = '🧩 Перемешать с подсказками';
 const POLL_TIMEOUT_S = 25;
 const MAX_RETRY_AFTER_S = 3600;
 
@@ -75,6 +77,17 @@ function openKeyboard(webAppUrl) {
   return { inline_keyboard: [[{ text: OPEN_BUTTON_TEXT, web_app: { url: webAppUrl } }]] };
 }
 
+/**
+ * Адрес Mini App, который сразу открывает перемешивание по этой формуле:
+ * «…/#/cube?flow=scramble&s=R+U%27+F2…» (свой #хеш адреса заменяется). Экран /cube берёт
+ * формулу из параметра s — человеку не нужно ни сканировать кубик, ни вводить его вручную.
+ */
+export function scrambleAppUrl(webAppUrl, moves) {
+  const url = new URL(webAppUrl);
+  url.hash = '/cube?' + new URLSearchParams({ flow: 'scramble', s: moves.join(' ') }).toString();
+  return url.href;
+}
+
 function privateChatKeyboard(username) {
   if (!username) return undefined;
   return { inline_keyboard: [[{ text: 'Открыть в личном чате', url: `https://t.me/${username}` }]] };
@@ -95,7 +108,7 @@ function greetingText(name, mode) {
   return [
     hello,
     '',
-    'Я <b>Cube Coach</b> — помогу научиться собирать кубик Рубика 3×3.',
+    'Я помогу научиться собирать кубик Рубика 3×3 — даже если вы ни разу его не собирали.',
     '',
     '<b>Что можно делать в тренажёре:</b>',
     '📚 учиться по шагам — простым методом для начинающих, с объяснением каждого хода;',
@@ -115,7 +128,7 @@ function helpText(hasApp, isPrivate = true) {
     '<b>Как пользоваться</b>',
     '',
     first,
-    '2. Если кубик для вас новый — начните с уроков: от первого креста до последнего слоя, по одному шагу.',
+    '2. Если кубик для вас новый — начните с уроков: по одному шагу, от «ромашки» до последнего слоя.',
     '3. Чтобы собрать свой кубик, покажите его тренажёру: сфотографируйте грани или раскрасьте развёртку нажатиями. '
       + 'Тренажёр подскажет, как держать кубик и какой ход сделать, — и объяснит зачем.',
     '',
@@ -128,7 +141,7 @@ function helpText(hasApp, isPrivate = true) {
   ].join('\n');
 }
 
-function scrambleText(moves) {
+function scrambleText(moves, hasApp) {
   return [
     '🎲 <b>Формула для перемешивания</b>',
     '',
@@ -139,6 +152,10 @@ function scrambleText(moves) {
       + '<b>F</b> переднюю, <b>B</b> заднюю.',
     'Без значка — по часовой стрелке (если смотреть прямо на эту грань), <b>\'</b> — против часовой, '
       + '<b>2</b> — на пол-оборота.',
+    ...(hasApp
+      ? ['', '👇 Кнопка ниже откроет эту же формулу в тренажёре: он покажет каждый ход на 3D-кубике, '
+        + 'а потом поможет собрать кубик обратно.']
+      : []),
   ].join('\n');
 }
 
@@ -205,7 +222,14 @@ export function repliesFor(update, { me = null, webAppUrl = '', scramble = () =>
       return [{ ...base, text: helpText(isHttpsUrl(webAppUrl), isPrivate), ...(isPrivate ? appMarkup : groupMarkup()) }];
     }
     if (command.name === 'scramble') {
-      return [{ ...base, text: scrambleText(scramble()), ...appMarkup }];
+      const moves = scramble();
+      // Кнопка под формулой открывает тренажёр сразу на перемешивании по ней же.
+      const markup = hasApp ? {
+        reply_markup: {
+          inline_keyboard: [[{ text: SCRAMBLE_BUTTON_TEXT, web_app: { url: scrambleAppUrl(webAppUrl, moves) } }]],
+        },
+      } : {};
+      return [{ ...base, text: scrambleText(moves, hasApp), ...markup }];
     }
   }
 
@@ -505,11 +529,15 @@ const TOKEN_UNKNOWN_TEXT =
 const NO_CONNECTION_TEXT =
   'Не получилось связаться с Telegram. Проверьте интернет и попробуйте ещё раз.';
 
+const ADD_LATER_TEXT = 'Можно очистить поле и добавить адрес позже.';
+
 /**
- * createBotManager({ store, log, fetchImpl, baseUrl, timeoutMs, botOptions }) →
- *   { getStatus(), boot(), setup({ token, webAppUrl }), start(), stop(), forget(),
- *     deleteWebhook(), shutdown() }
+ * createBotManager({ store, log, fetchImpl, baseUrl, timeoutMs, botOptions, webAppProbe }) →
+ *   { getStatus(), boot(), setup({ token, webAppUrl, allowUnreachable }), checkWebApp(url),
+ *     start(), stop(), forget(), deleteWebhook(), shutdown() }
  * Методы-действия возвращают { status: HTTP-код, body } — body без токена.
+ * webAppProbe: { fetchImpl (по умолчанию тот же fetchImpl), timeoutMs, titles, recheckOkMs,
+ *   recheckBadMs } — проверка, что по адресу Mini App открывается тренажёр (webapp-check.js).
  */
 export function createBotManager({
   store,
@@ -519,6 +547,7 @@ export function createBotManager({
   timeoutMs,
   botOptions = {},
   createClient = createTelegramClient,
+  webAppProbe = {},
 } = {}) {
   let config = null;
   let loading = null;          // одно чтение файла на всех: параллельный запрос не затрёт свежие настройки
@@ -535,6 +564,58 @@ export function createBotManager({
   const clientFor = (token) => createClient(token, {
     fetchImpl, ...(baseUrl ? { baseUrl } : {}), ...(timeoutMs ? { timeoutMs } : {}),
   });
+
+  // ---- Открывается ли тренажёр по адресу Mini App ----
+  // Telegram принимает любой https-адрес: без проверки кнопка «Открыть тренажёр» могла бы
+  // вести на 404 (GitHub Pages ещё не включён), а страница настройки — молчать.
+  const recheckOkMs = webAppProbe.recheckOkMs ?? 10 * 60 * 1000;
+  const recheckBadMs = webAppProbe.recheckBadMs ?? 30 * 1000;
+  const probeAbort = new AbortController();
+  const checks = new Map();    // адрес → { result, at } (последние 20 адресов)
+  const inflight = new Map();  // адрес → Promise<result>: одна проверка адреса за раз
+  let reported = null;         // вид последней проверки сохранённого адреса, о которой написали в журнал
+
+  function reportSaved(result) {
+    if (closed || !result) return;
+    if (!result.ok && reported !== result.kind) {
+      log.warn(`Тренажёр по адресу Mini App ${result.url} не открывается: ${result.reason}. ${result.advice}`);
+    } else if (result.ok && reported && reported !== 'ok') {
+      log.info('Тренажёр по адресу Mini App снова открывается ✓');
+    }
+    reported = result.ok ? 'ok' : result.kind;
+  }
+
+  function probe(url) {
+    if (inflight.has(url)) return inflight.get(url);
+    const run = probeWebApp(url, {
+      fetchImpl: webAppProbe.fetchImpl || fetchImpl,
+      timeoutMs: webAppProbe.timeoutMs,
+      titles: webAppProbe.titles,
+      signal: probeAbort.signal,
+    }).then((result) => {
+      checks.delete(url);
+      checks.set(url, { result, at: Date.now() });
+      while (checks.size > 20) checks.delete(checks.keys().next().value);
+      if (config?.webAppUrl === url) reportSaved(result);
+      return result;
+    }).finally(() => inflight.delete(url));
+    inflight.set(url, run);
+    return run;
+  }
+
+  function cachedCheck(url, maxAgeMs) {
+    const c = checks.get(url);
+    return c && Date.now() - c.at <= maxAgeMs ? c.result : null;
+  }
+
+  /** Страница настройки открыта: сохранённый адрес перепроверяется сам (плохой — чаще). */
+  function refreshSavedCheck() {
+    const url = config?.webAppUrl;
+    if (!url || closed || inflight.has(url)) return;
+    const c = checks.get(url);
+    if (c && Date.now() - c.at < (c.result.ok ? recheckOkMs : recheckBadMs)) return;
+    probe(url).catch(() => {});
+  }
 
   function ensureLoaded() {
     if (!loading) {
@@ -564,6 +645,18 @@ export function createBotManager({
       warning: (b && b.warning) || null,
       conflict: Boolean(b?.conflict),
       tokenRejected: Boolean(b?.tokenRejected),
+      ...webAppStatus(),
+    };
+  }
+
+  /** Проверка сохранённого адреса Mini App: { webAppCheck, webAppChecking, webAppWarning }. */
+  function webAppStatus() {
+    const url = config?.webAppUrl || '';
+    const saved = url ? checks.get(url)?.result || null : null;
+    return {
+      webAppCheck: publicCheck(saved),
+      webAppChecking: Boolean(url && inflight.has(url)),
+      webAppWarning: saved && !saved.ok ? saved.warning : null,
     };
   }
 
@@ -600,15 +693,25 @@ export function createBotManager({
   return {
     async getStatus() {
       await ensureLoaded();
+      refreshSavedCheck();
       return status();
     },
 
-    /** При запуске программы: есть токен — проверить и запустить бота. */
+    /** При запуске программы: есть токен — проверить и запустить бота (и адрес Mini App). */
     boot: () => exclusive(async () => {
       await ensureLoaded();
-      if (config) await startBot();
+      if (config) await Promise.all([startBot(), config.webAppUrl ? probe(config.webAppUrl) : null]);
       return status();
     }),
+
+    /** Проверить адрес Mini App, не сохраняя его (поле адреса на странице настройки). */
+    async checkWebApp(raw) {
+      const url = checkWebAppUrl(typeof raw === 'string' ? raw : '');
+      if (!url.ok) return fail(400, url.error, 'webAppUrl');
+      if (!url.value) return fail(400, 'Сначала вставьте адрес Mini App.', 'webAppUrl');
+      const result = cachedCheck(url.value, 5000) || await probe(url.value);
+      return { status: 200, body: { ok: true, check: publicCheck(result) } };
+    },
 
     setup: (input = {}) => exclusive(async () => {
       await ensureLoaded();
@@ -623,10 +726,27 @@ export function createBotManager({
       }
       const url = checkWebAppUrl(typeof input.webAppUrl === 'string' ? input.webAppUrl : '');
       if (!url.ok) return fail(400, url.error, 'webAppUrl');
+      // Владелец уже видел, что тренажёр по адресу не открывается, и всё равно сохраняет.
+      const allowUnreachable = input.allowUnreachable === true;
 
       log.addSecret(token);
-      const checked = await verify(token);
+      // Токен и адрес проверяются одновременно; недавняя удачная проверка адреса — не повторяется.
+      const recent = url.value ? cachedCheck(url.value, 60 * 1000) : null;
+      const site = url.value && !allowUnreachable ? (recent?.ok ? recent : probe(url.value)) : null;
+      const [checked, siteResult] = await Promise.all([verify(token), site]);
       if (checked.error) return checked.error;
+      if (siteResult && !siteResult.ok) {
+        return {
+          status: 422,
+          body: {
+            ok: false,
+            field: 'webAppUrl',
+            unreachable: true,
+            error: `${siteResult.message} ${ADD_LATER_TEXT}`,
+            webAppCheck: publicCheck(siteResult),
+          },
+        };
+      }
       const { me } = checked;
 
       if (bot) {
@@ -640,7 +760,10 @@ export function createBotManager({
       }
       problem = null;
       log.info(`Токен подошёл: бот @${me.username}. Настройки сохранены.`);
+      reported = null;
+      if (config.webAppUrl) reportSaved(checks.get(config.webAppUrl)?.result);
       await startBot();
+      refreshSavedCheck();
       return ok();
     }),
 
@@ -665,6 +788,7 @@ export function createBotManager({
       await store.forget();
       config = null;
       problem = null;
+      reported = null;
       log.info('Токен удалён с этого компьютера.');
       return ok();
     }),
@@ -689,6 +813,7 @@ export function createBotManager({
 
     async shutdown() {
       closed = true;
+      probeAbort.abort();
       if (bot) await bot.stop();
     },
   };

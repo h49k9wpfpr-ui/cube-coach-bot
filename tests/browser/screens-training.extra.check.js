@@ -21,7 +21,8 @@
 //    отмена хода по подсказке возвращает её на шаг назад; половина двойного хода объяснена;
 //    после «Отменить последний ход» подсказка сразу показывает следующий шаг; пройденный шаг —
 //    «Шаг сделан 👍» и цель следующего прямо в карточке (раньше — всплывашка поверх кнопки);
-//  - этап: счётчик «тренировок: N» обновляется сразу после успеха;
+//  - этап: счётчик «тренировок: N» обновляется сразу после успеха своими руками («Показать
+//    решение» в тренировки не засчитывается);
 //  - кнопки в два ряда — подпись в одну строку на 390 и 320 px.
 
 import path from 'node:path';
@@ -119,17 +120,10 @@ async function pressPad(page, moves) {
 /** Нажать настоящей мышью в центр элемента (проверяя, что сверху ничего не лежит). */
 async function press(page, sel) {
   for (let attempt = 0; attempt < 4; attempt++) {
-    const r = await page.eval(`(() => {
-      const el = document.querySelector(${JSON.stringify(sel)});
-      if (!el) return { err: 'нет' };
-      el.scrollIntoView({ block: 'center', behavior: 'instant' });
-      const b = el.getBoundingClientRect();
-      const x = b.left + b.width / 2;
-      const y = b.top + b.height / 2;
-      const hit = document.elementFromPoint(x, y);
-      return { x, y, ok: Boolean(hit && (hit === el || el.contains(hit))) };
-    })()`);
-    if (r.err) throw new Error(`Кнопка ${sel}: ${r.err}`);
+    // Координаты — когда кнопка перестала двигаться (экран мог начать плавную прокрутку).
+    const p = await page.steadyPoint(sel);
+    if (!p) throw new Error(`Кнопка ${sel}: нет`);
+    const r = { x: p.x, y: p.y, ok: p.hit };
     if (r.ok) {
       for (const type of ['mousePressed', 'mouseReleased']) {
         await page.send('Input.dispatchMouseEvent', { type, x: r.x, y: r.y, button: 'left', clickCount: 1 });
@@ -290,7 +284,7 @@ async function timerChecks(page) {
   check(await page.eval('document.querySelectorAll("[data-role=history] .list-item").length') === 1, 'испорченные записи не попадают в историю');
   check(await text(page, '[data-stat="count"] b') === '1' && await text(page, '[data-stat="best"] b') === '15.00', 'статистика — только по настоящим сборкам');
   await press(page, '[data-role="history"] .list-item');
-  check((await text(page, '.sheet')).includes('не сохранился'), 'скрамбл-число показан как «не сохранился»');
+  check((await text(page, '.sheet')).includes('не сохранилась'), 'формула-число показана как «не сохранилась»');
   await press(page, '.sheet [data-act="sheet-close"]');
 
   // Контраст подсказок и цвет экрана при предупреждениях — в обеих темах.
@@ -471,11 +465,25 @@ async function practiceChecks(page) {
     notes.push('сломанный крест: подсказка без кнопки отмены (план продолжения)');
   }
 
-  // Успех → счётчик тренировок обновлён сразу.
+  // Показанное решение не засчитывается; успех своими руками → счётчик обновлён сразу.
   await press(page, '[data-act="hint-hide"]').catch(() => {});
   await press(page, '[data-act="solution"]');
   await page.waitFor('document.querySelector("[data-state=success]")', 40000);
-  check(await text(page, '[data-role="practiced"]') === 'тренировок: 1', 'после успеха — «тренировок: 1» сразу');
+  check(await text(page, '[data-role="practiced"]') === '', 'решение по показу — счётчик тренировок не растёт');
+  await press(page, '[data-act="again"]');
+  for (let guard = 0; guard < 40 && !(await exists(page, '[data-state="success"]')); guard++) {
+    if (await exists(page, '[data-role="hint-moves"]')) {
+      const left = await page.eval('[...document.querySelectorAll("[data-role=hint-moves] .move:not(.done)")].map((e) => e.textContent)');
+      const list = left.flatMap((m) => (splitMove(m).suffix === '2' ? [splitMove(m).base, splitMove(m).base] : [m]));
+      await pressPad(page, (await exists(page, '[data-role="half"]')) ? list.slice(1) : list);
+      await page.waitFor('!document.querySelector(".screen .c3d-busy")', 15000).catch(() => {});
+      await sleep(150);
+    } else if (await exists(page, '[data-act="hint-moves"]')) await press(page, '[data-act="hint-moves"]');
+    else if (await exists(page, '[data-act="hint"]')) await press(page, '[data-act="hint"]');
+    else await sleep(200);
+  }
+  await page.waitFor('document.querySelector("[data-state=success]")', 15000).catch(() => {});
+  check(await text(page, '[data-role="practiced"]') === 'тренировок: 1', 'после успеха своими руками — «тренировок: 1» сразу');
 
   // Кнопки в два ряда — одной строкой.
   for (const [w, hgt] of [[390, 844], [320, 640]]) {

@@ -157,7 +157,7 @@ async function main() {
         check(first.chips.length === 20 && first.big === first.chips[0], 'скрамбл: формула ' + first.chips.join(' '));
         check(first.title.length > 2 && first.desc.length > 5, 'скрамбл: описание хода словами');
         check(first.back === true, 'скрамбл: «Назад» доступна на первом ходе');
-        check(first.did === 'Сделал ✓', 'скрамбл: кнопка ' + first.did);
+        check(first.did === 'Готово ✓', 'скрамбл: кнопка ' + first.did);
         check(/белый/i.test(first.hold) && /зелёный/i.test(first.hold), 'скрамбл: подсказка как держать');
         check(first.header === 'Перемешиваем', 'скрамбл: заголовок ' + first.header);
         await page.screenshot(shot('scramble-390'));
@@ -172,8 +172,8 @@ async function main() {
         await page.click('.scr-actions .btn-secondary');
         await wait(`document.querySelectorAll('.scr-strip .move.done').length === 2`, 4000);
         check(await done() === 2, 'скрамбл: «Назад» не отменил ход');
-        // Новая формула — только пока не начали (с собранного кубика), иначе кубик и экран разойдутся.
-        check(await page.eval(`document.querySelector('[data-act="new-scramble"]').hidden`), 'скрамбл: «Другая формула» видна после ходов');
+        // Новая формула после ходов — только «Начать заново» с вопросом (кубик в руках уже не собран).
+        check((await page.eval(`document.querySelector('[data-act="new-scramble"]').textContent`)).includes('Начать заново'), 'скрамбл: после ходов кнопка не «Начать заново»');
         for (let i = 1; i >= 0; i--) {
           await page.click('.scr-actions .btn-secondary');
           await wait(`document.querySelectorAll('.scr-strip .move.done').length === ${i}`, 4000);
@@ -209,11 +209,14 @@ async function main() {
         await sleep(400);
         await page.send('Emulation.setEmulatedMedia', { features: [] });
         await page.eval('window.__tg.pressBack()');
-        await wait('location.hash === "#/cube" && document.querySelector(".hub-last")');
-        const last = await page.eval(`({ net: document.querySelectorAll('.hub-last .net-sticker').length, text: document.querySelector('.hub-last').textContent })`);
-        check(last.net === 54 && /Последний кубик/.test(last.text) && /сегодня/.test(last.text), 'хаб: карточка последнего кубика ' + JSON.stringify(last));
+        // Сборка начата (ход 1): вместо «Последний кубик» — «Начатая сборка» с «Продолжить сборку».
+        await wait('location.hash === "#/cube" && document.querySelector(".hub-resume")');
+        const last = await page.eval(`({ net: document.querySelectorAll('.hub-resume .net-sticker').length, text: document.querySelector('.hub-resume').textContent })`);
+        check(last.net === 54 && /Начатая сборка/.test(last.text) && /ход 1 из \d+/.test(last.text) && /Продолжить сборку/.test(last.text),
+          'хаб: карточка начатой сборки ' + JSON.stringify(last));
         await page.screenshot(shot('hub-last'));
-        await page.click('[data-act="continue"]');
+        // Ни одного хода не сделано — «Собрать по-другому» без вопроса сразу предлагает режим.
+        await page.click('[data-act="restart-solve"]');
         await wait('document.querySelectorAll(".sheet .ic-mode-btn").length === 2');
         await sheetReady();
         await page.click('.ic-mode-btn[data-mode="fast"]');
@@ -585,9 +588,10 @@ async function main() {
           { x: 237.5, y: 112.5, size: 525, tint: [1, 0.97, 0.88], light: 1 },
           { x: 237.5, y: 112.5, size: 525, tint: [0.9, 0.96, 1.06], light: 0.9 },
           { x: 80, y: 60, size: 420, tint: [1.04, 1, 0.92], light: 1.05, drag: true },
-          { x: 237.5, y: 112.5, size: 525, tint: [1, 1, 1], light: 0.8 },
-          { x: 237.5, y: 112.5, size: 600, tint: [0.97, 1, 0.97], light: 1, resize: true },
-          { x: 237.5, y: 112.5, size: 525, tint: [1.02, 0.98, 0.95], light: 0.95 },
+          // Рамка следующего фото встаёт туда же, где была на прошлом: снятым с того же места — сразу «Готово».
+          { x: 80, y: 60, size: 420, tint: [1, 1, 1], light: 0.8, same: true },
+          { x: 80, y: 60, size: 470, from: 420, tint: [0.97, 1, 0.97], light: 1, resize: true },
+          { x: 80, y: 60, size: 470, tint: [1.02, 0.98, 0.95], light: 0.95, same: true },
         ];
         for (let k = 0; k < 6; k++) {
           const base = FACES.indexOf(steps[k]) * 9;
@@ -670,7 +674,7 @@ async function main() {
           if (L.resize) {
             // Потянуть уголок: рамка растёт, левый верхний угол на месте.
             const g1 = await geom();
-            const grow = (L.size - 525) * 0.9 * g1.scale;
+            const grow = (L.size - (L.from || 525)) * 0.9 * g1.scale;
             const hx = g1.crop.x + g1.crop.w + 0;
             const hy = g1.crop.y + g1.crop.w + 0;
             await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: hx, y: hy, button: 'left', clickCount: 1 });
@@ -680,6 +684,11 @@ async function main() {
             await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: hx + grow, y: hy + grow, button: 'left', clickCount: 1 });
             const g2 = await geom();
             check(Math.abs(g2.crop.w - (g1.crop.w + grow)) < 3 && Math.abs(g2.crop.x - g1.crop.x) < 1, 'фото: уголок рамки ' + JSON.stringify({ g1, g2, grow }));
+          }
+          if (L.same) {
+            const g = await geom();
+            check(Math.abs(g.crop.x - (g.box.x + L.x * 0.9 * g.scale)) < 3 && Math.abs(g.crop.w - L.size * 0.9 * g.scale) < 3,
+              'фото: рамка не там, где была на прошлом фото ' + JSON.stringify(g));
           }
           await page.click('[data-act="photo-done"]');
           if (k < 5) await wait(`document.querySelector('.scn-steprow .h3').textContent === 'Грань ${k + 2} из 6' && document.querySelector('.scn-panel input[type=file]')`, 6000);
@@ -759,8 +768,9 @@ async function main() {
         await touchTargets('скрамбл 320');
         // Лист выбора режима в тёмной теме.
         await page.eval(`localStorage.setItem('cubecoach.cube', JSON.stringify({ v: { state: ${JSON.stringify(await known())}, at: Date.now() }, t: Date.now() }))`);
+        await page.eval(`localStorage.removeItem('cubecoach.solveSession')`);
         await open('/cube', { width: 320, height: 640 });
-        await wait('document.querySelector(".hub-last")');
+        await wait('document.querySelector(".hub-last [data-act=continue]")');
         await page.screenshot(shot('hub-last-320-dark'));
         await page.click('[data-act="continue"]');
         await wait('document.querySelector(".sheet .ic-mode-btn")');
@@ -795,6 +805,9 @@ async function main() {
           await page.click('.scn-shot');
           await page.click('#topbar-actions .icon-btn');
           await wait('document.querySelector(".sheet")');
+          // «Назад» при открытом листе закрывает лист, второе «Назад» — уходит с экрана.
+          await page.eval('window.__tg.pressBack()');
+          await wait('!document.querySelector(".sheet") && location.hash === "#/cube/scan"');
           await page.eval('window.__tg.pressBack()');
           await wait('location.hash === "#/cube" && document.querySelector(".hub")');
           await page.eval(`location.hash = '#/cube/manual'`);

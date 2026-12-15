@@ -6,7 +6,7 @@
 // Камера включается только по нажатию; при уходе с экрана всё выключается.
 
 import { h, icon, toast } from '../core/ui.js';
-import { haptic, confirmDialog } from '../core/telegram.js';
+import { haptic, confirmDialog, setClosingConfirmation } from '../core/telegram.js';
 import { set, getSettings, onChange } from '../core/storage.js';
 import { CubeNet } from '../render/net.js';
 import { validateState, colorCounts } from '../cube/validate.js';
@@ -19,12 +19,12 @@ import {
   FACE_STEPS, STEP_OF_FACE, UNKNOWN, COLOR_INFO, ensureStyles, createSheets, createPalette, createFaceGrid,
   createFaceChips, holdHint, renderErrors, finishCube, openHoldSheet, suggestFaceFix, setSticker,
   faceIndices, faceBase, faceOf, centerName, pluralRu, withStickerFix, errorCells, cellColorInstr,
+  suggestRecognitionFix, suggestFacePairFix, colorChip, scrollBehavior, loadScanDraft, saveScanDraft, clearScanDraft,
 } from './_input-common.js';
 
 const LOW_CONFIDENCE = 0.3;
 const PREVIEW_MS = 280;
 const PREVIEW_SIZE = 96;
-const DRAFT_TTL = 60 * 60 * 1000;
 const SHOT_COOLDOWN_MS = 700; // второе касание двойного тапа не снимает следующую грань тем же кадром
 // Та же грань снята дважды (забыли повернуть кубик): центр и вся грань почти совпадают по цвету.
 const SAME_CENTRE_DE = 7;
@@ -54,8 +54,8 @@ const CSS = `
 .scn-steprow{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0 2px}
 .scn-steprow .h3{font-size:18px}
 .scn-hint{padding:12px 14px}
-.scn-viewer{position:relative;width:min(100%,380px,max(240px,calc(var(--tg-viewport-stable-height,100vh) - 390px)));aspect-ratio:1/1;
-  margin:0 auto;border-radius:22px;overflow:hidden;background:#0b0c0e;isolation:isolate}
+.scn-viewer{position:relative;width:min(100%,380px,max(240px,calc(var(--tg-viewport-stable-height,100vh) - 390px)));max-width:100%;
+  aspect-ratio:1/1;margin:0 auto;border-radius:22px;overflow:hidden;background:#0b0c0e;isolation:isolate}
 .scn-viewer video{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;background:#0b0c0e}
 .scn-guide{position:absolute;left:14%;top:14%;width:72%;height:72%;display:grid;grid-template-columns:repeat(3,1fr);
   grid-template-rows:repeat(3,1fr);gap:4%;border-radius:14px;box-shadow:0 0 0 999px rgba(0,0,0,.38);
@@ -102,7 +102,7 @@ const CSS = `
 .scn-file:focus-within{outline:3px solid color-mix(in srgb,var(--accent) 60%,transparent);outline-offset:2px}
 .scn-photo{position:relative;display:flex;justify-content:center;align-items:center;padding:16px;border-radius:22px;overflow:hidden;
   background:#0b0c0e;isolation:isolate}
-.scn-photo-box{position:relative;touch-action:none}
+.scn-photo-box{position:relative;touch-action:manipulation}
 .scn-photo-box canvas{display:block;width:100%;height:100%;border-radius:4px}
 .scn-crop{position:absolute;left:0;top:0;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);gap:3%;
   padding:1.5%;border-radius:8px;outline:2.5px solid #fff;box-shadow:0 0 0 9999px rgba(0,0,0,.5);cursor:move;touch-action:none}
@@ -114,6 +114,33 @@ const CSS = `
 .scn-size input{flex:1;min-height:44px}
 .scn-btns{display:grid;grid-template-columns:1fr 1.4fr;gap:10px}
 .scn-btns .btn{min-height:52px}
+/* Шаг «совместите рамку»: кнопки всегда внизу экрана, даже если снимок не поместился. */
+.scn-btns.scn-stick{position:sticky;bottom:0;z-index:5;margin:0 calc(-1 * var(--pad)) calc(-1 * (var(--safe-bottom) + 24px));
+  padding:10px var(--pad) calc(10px + var(--safe-bottom));background:color-mix(in srgb,var(--bg2) 92%,transparent);
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-top:0.5px solid var(--separator)}
+@media (min-width:600px){.scn-btns.scn-stick{margin-left:-24px;margin-right:-24px;padding-left:24px;padding-right:24px}}
+.scn-align-tip{margin:0;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.35;color:var(--hint);text-align:center}
+.scn-align-tip .ic-hold-row{justify-content:center;color:var(--text)}
+.scn-pick-top{justify-content:center}
+/* Низкий экран: камера, рамка, кнопка съёмки и строка состояния — без прокрутки. Ряд граней уходит
+   вниз (он нужен реже), подсказка — компактнее. Класс ставит fitCamera(). */
+.scn.scn-compact{gap:8px}
+.scn.scn-compact > .ic-chips{order:10}
+.scn.scn-compact > .scn-alt{order:11}
+.scn-compact .scn-steprow .h3{font-size:16px}
+.scn-compact .scn-hint{padding:8px 12px}
+.scn-compact .scn-hint .ic-hold{gap:10px}
+.scn-compact .scn-hint .ic-hold-pic{width:46px}
+.scn-compact .scn-hint .ic-hold-lines{gap:3px}
+.scn-compact .scn-hint .ic-hold-row{font-size:14px}
+.scn-compact .scn-hint .ic-cchip{min-height:24px;font-size:13px;padding:1px 8px 1px 3px}
+.scn-compact .scn-hint .ic-cchip .ic-dot{width:17px;height:17px}
+.scn-compact .scn-hint .ic-c-word{display:none}
+.scn-compact .scn-hint .ic-hold-how{font-size:13px;line-height:1.3}
+.scn-compact .scn-controls{min-height:70px}
+.scn-compact .scn-shot{width:66px;height:66px}
+.scn-compact .scn-status{min-height:20px;font-size:14px;line-height:1.35}
+.scn-compact .scn-status.warn{padding:6px 10px}
 
 .scn-rev{display:flex;flex-direction:column;gap:14px;padding-top:6px}
 .scn-rev .h2{margin:0 2px}
@@ -123,6 +150,8 @@ const CSS = `
 .scn-legend i{width:14px;height:14px;border-radius:4px;background:#c9ccd1}
 .scn-legend i.focus{box-shadow:0 0 0 1.5px var(--bg),0 0 0 3.5px var(--accent)}
 .scn-legend i.err{box-shadow:0 0 0 1.5px #fff,0 0 0 3.5px var(--danger)}
+/* Клетка и «в рамке», и с ошибкой: рамка акцента снаружи, красное кольцо — внутри (видно оба). */
+.scn-netbox .net-focus.net-error::after{left:0;top:0;right:0;bottom:0;box-shadow:inset 0 0 0 1.5px #fff,inset 0 0 0 3.5px var(--danger)}
 .scn-sub{margin:0 4px -4px;font-size:13px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--hint)}
 .scn-more{display:flex;flex-direction:column;gap:2px}
 .scn-foot{position:sticky;bottom:0;z-index:5;margin:0 calc(-1 * var(--pad)) calc(-1 * (var(--safe-bottom) + 24px));
@@ -131,10 +160,16 @@ const CSS = `
   border-top:0.5px solid var(--separator)}
 .scn-foot-note{margin:0;text-align:center;font-size:13px;color:var(--hint);min-height:18px}
 @media (min-width:600px){.scn-foot{margin-left:-24px;margin-right:-24px;padding-left:24px;padding-right:24px}}
-.scn-fs .ic-face{width:min(100%,264px)}
+.scn-fs .ic-face{width:min(100%,264px,max(168px,calc(var(--tg-viewport-stable-height,100vh) - 400px)))}
+/* Низкий экран: в листе грани — без картинки «как держать» (название грани уже в заголовке). */
+@media (max-height:720px){.scn-fs .ic-hold{display:none}.scn-fs.stack{gap:10px}.scn-fs .ic-pal-btn{min-height:60px;gap:3px}}
 .scn-fs-prompt{margin:0;text-align:center;font-weight:650;min-height:22px}
 .scn-centres .btn{min-height:44px}
 .scn-centres-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.scn-centres-actions .btn{min-height:44px}
+.scn-howto{margin:0;padding-left:20px;text-align:left;font-size:14px;line-height:1.45;color:var(--text)}
+.scn-howto li{display:list-item}
+.scn-howto li::before{content:none}
 @media (prefers-reduced-motion:reduce){.scn-flash.go{animation:none}}
 `;
 
@@ -182,29 +217,52 @@ export default {
     let shotAt = -Infinity;
     let statusWarn = false;
     let statusRetake = -1; // какую грань предложить переснять в предупреждении
-    let review = null; // { state, low: Set, overrides: Map }
+    // review: { state, low: Set — сомнительные клетки, overrides: Map — правки человека,
+    //          nearest / alternative — цвета клеток «как на снимке» и что предложить вместо }
+    let review = null;
     let reviewErrors = [];
     let shownErr = null;
     let reviewNet = null;
     let reviewEls = null;
+    let errorsOpen = false; // список замечаний развёрнут (когда он свёрнут под главной подсказкой)
+    let pairCache = { state: null, swap: false, fix: null };
+    let lastRect = null; // где стояла рамка на прошлом фото (доли снимка) — для похожих снимков
 
-    // Черновик в памяти сессии: случайно ушли со съёмки — вернёмся к ней.
-    const saved = ctx.session.scanDraft;
+    // Черновик (память сессии + localStorage, живёт час): случайно ушли со съёмки или Telegram
+    // пересоздал окно — вернёмся к ней.
+    const saved = loadScanDraft(ctx.session);
     let restoredCount = 0;
-    if (saved && Date.now() - saved.at < DRAFT_TTL && Array.isArray(saved.samples) && saved.samples.length === 6) {
+    if (saved) {
       samples = saved.samples.slice();
       thumbs = saved.thumbs.slice();
       sources = saved.sources.slice();
+      lastRect = saved.rect;
       restoredCount = samples.filter(Boolean).length;
-      if (saved.review) review = { state: saved.review.state, low: new Set(saved.review.low), overrides: new Map(saved.review.overrides) };
+      if (saved.review) {
+        review = {
+          state: saved.review.state,
+          low: new Set(saved.review.low),
+          overrides: new Map(saved.review.overrides),
+          nearest: Array.isArray(saved.review.nearest) ? saved.review.nearest : null,
+          alternative: Array.isArray(saved.review.alternative) ? saved.review.alternative : null,
+        };
+      }
       if (restoredCount < 6) step = Math.max(0, samples.findIndex((s) => !s));
     }
     function saveDraft() {
-      if (!samples.some(Boolean)) { delete ctx.session.scanDraft; return; }
-      ctx.session.scanDraft = {
-        at: Date.now(), samples, thumbs, sources,
-        review: review ? { state: review.state, low: [...review.low], overrides: [...review.overrides] } : null,
-      };
+      guardClosing();
+      if (!samples.some(Boolean)) { clearScanDraft(ctx.session); return; }
+      saveScanDraft(ctx.session, {
+        at: Date.now(), samples, thumbs, sources, rect: lastRect,
+        review: review ? {
+          state: review.state, low: [...review.low], overrides: [...review.overrides],
+          nearest: review.nearest, alternative: review.alternative,
+        } : null,
+      });
+    }
+    // Пока есть снятые грани, закрыть приложение можно только с подтверждением (Telegram).
+    function guardClosing() {
+      setClosingConfirmation(!disposed && samples.some(Boolean));
     }
 
     const doneCount = () => samples.filter(Boolean).length;
@@ -300,6 +358,7 @@ export default {
         let caps = {};
         try { caps = track && typeof track.getCapabilities === 'function' ? track.getCapabilities() : {}; } catch { caps = {}; }
         torch = { supported: Boolean(caps && caps.torch), on: false, track };
+        delete ctx.session.cameraTrouble; // камера заработала — «Мой кубик» снова предложит её первой
         phase = 'live';
         statusNote = '';
         renderCapture();
@@ -390,7 +449,9 @@ export default {
         if (!alive()) return;
         const m = Math.min(img.width, img.height);
         const size = m * 0.7;
-        photo = { img, rect: { x: (img.width - size) / 2, y: (img.height - size) / 2, size }, scale: 1, els: null };
+        photo = { img, rect: { x: (img.width - size) / 2, y: (img.height - size) / 2, size }, scale: 1, els: null, fresh: true };
+        // Снимки обычно делают с одного места: рамка встаёт туда же, где была на прошлом фото.
+        if (lastRect) photo.rect = clampRect({ x: lastRect.x * img.width, y: lastRect.y * img.height, size: lastRect.size * m });
         phase = 'align';
         renderCapture();
       } catch (e) {
@@ -433,17 +494,73 @@ export default {
       };
     }
 
+    /** Видимая высота окна Mini App (в Telegram — устойчивая высота области просмотра). */
+    function viewportH() {
+      let v = NaN;
+      try { v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tg-viewport-stable-height')); } catch { /* ignore */ }
+      return Math.min(window.innerHeight, Number.isFinite(v) && v > 0 ? v : Infinity);
+    }
+    const topbarH = () => {
+      const t = document.querySelector('.topbar');
+      return t ? t.getBoundingClientRect().height : 0;
+    };
+
     function layoutPhoto() {
       if (!photo || !photo.els) return;
-      const { wrap, box } = photo.els;
+      const { wrap, box, tip, sizeRow, btns } = photo.els;
       const { width: w, height: hh } = photo.img;
       const availW = Math.max(120, wrap.clientWidth - 32);
-      const availH = Math.max(180, Math.min(window.innerHeight * 0.5, 460));
+      // Снимок, подсказка, ползунок и «Готово» — на одном экране: высота снимка — что осталось.
+      const others = tip.offsetHeight + sizeRow.offsetHeight + btns.offsetHeight + 3 * 12 + 32 + 16;
+      const availH = Math.max(150, Math.min(560, viewportH() - topbarH() - others));
       const scale = Math.min(availW / w, availH / hh);
       photo.scale = scale;
       box.style.width = `${Math.round(w * scale)}px`;
       box.style.height = `${Math.round(hh * scale)}px`;
       positionCrop();
+    }
+
+    /** Шаг «совместите рамку» только открылся: прокрутить к нему (подсказка — уже над снимком). */
+    function revealAlign() {
+      const top = tipTop();
+      if (top === null) return;
+      window.scrollTo({ top: Math.max(0, top), behavior: 'auto' });
+    }
+    function tipTop() {
+      if (!photo || !photo.els) return null;
+      return photo.els.tip.getBoundingClientRect().top + window.scrollY - topbarH() - 8;
+    }
+
+    // ── Камера: рамка, кнопка «Снять» и строка состояния — на одном экране ──
+    let fitRaf = 0;
+    function fitCamera() {
+      if (fitRaf) cancelAnimationFrame(fitRaf);
+      fitRaf = requestAnimationFrame(() => {
+        fitRaf = 0;
+        fitCameraNow();
+      });
+    }
+    function fitCameraNow() {
+      if (!alive() || viewer.hidden || root.firstChild !== captureRoot) {
+        captureRoot.classList.remove('scn-compact');
+        return;
+      }
+      // Сколько места остаётся под видео: от его верха (в документе) до низа окна, без кнопок и
+      // строки состояния под ним. Размер видео на эти величины не влияет.
+      const room = () => {
+        const v = viewer.getBoundingClientRect();
+        const lastEl = status.hidden ? controls : status;
+        const below = lastEl.getBoundingClientRect().bottom - v.bottom;
+        return viewportH() - (v.top + window.scrollY) - below - 8;
+      };
+      captureRoot.classList.remove('scn-compact');
+      let avail = room();
+      if (avail < 280) {
+        captureRoot.classList.add('scn-compact');
+        avail = room();
+      }
+      const maxW = Math.min(380, captureRoot.clientWidth || 380);
+      viewer.style.width = `${Math.round(Math.max(150, Math.min(maxW, avail)))}px`;
     }
 
     function positionCrop() {
@@ -536,23 +653,26 @@ export default {
           setRect({ x: r.x - d / 2, y: r.y - d / 2, size: r.size + d });
         }
       });
-      photo.els = { wrap, box, crop, range, dots };
       const done = h('button', {
         class: 'btn btn-primary btn-lg', type: 'button', 'data-act': 'photo-done',
         onclick: () => {
           if (!photo || !photo.img) return;
           shotAt = performance.now();
+          const { width: w, height: hh } = photo.img;
+          const r = photo.rect;
+          lastRect = { x: r.x / w, y: r.y / hh, size: r.size / Math.min(w, hh) };
           const s9 = sampleFace(photo.img, photo.rect);
           storeFace(s9, 'photo');
         },
       }, icon('check'), 'Готово');
-      return [
-        wrap,
-        h('label', { class: 'scn-size' }, h('span', {}, 'Размер рамки'), range),
-        h('p', { class: 'small muted center', style: { margin: 0 } },
-          'Совместите рамку с гранью: по наклейке в каждой клетке. Рамку можно двигать пальцем, а уголок — тянуть.'),
-        h('div', { class: 'scn-btns' }, fileButton('Другое фото', 'btn btn-secondary', 'refresh'), done),
-      ];
+      const st = FACE_STEPS[step];
+      const tip = h('div', { class: 'scn-align-tip' },
+        h('span', {}, 'Перетащите рамку на грань — по наклейке в каждой клетке. Уголок рамки меняет размер.'),
+        h('div', { class: 'ic-hold-row' }, h('span', {}, 'Вверху снимка —'), colorChip(st.top, `${COLOR_INFO[st.top].m} центр`)));
+      const sizeRow = h('label', { class: 'scn-size' }, h('span', {}, 'Размер рамки'), range);
+      const btns = h('div', { class: 'scn-btns scn-stick' }, fileButton('Другое фото', 'btn btn-secondary', 'refresh'), done);
+      photo.els = { wrap, box, crop, range, dots, tip, sizeRow, btns };
+      return [tip, wrap, sizeRow, btns];
     }
 
     // ── Сохранение грани и переходы ──
@@ -584,8 +704,10 @@ export default {
         // Кнопка «Переснять» есть рядом (на предыдущую грань), если сняли подряд; иначе — своя.
         const nearby = next === done + 1;
         statusRetake = nearby ? -1 : done;
+        // Кнопку называем её словами («Переснять» под камерой), а не «Назад»: так называется и
+        // кнопка Telegram, которая уводит с экрана.
         const how = !nearby ? 'переснимите её'
-          : mode === 'photo' ? `нажмите «Переснять грань ${done + 1}»` : 'нажмите «Назад» и снимите её заново';
+          : mode === 'photo' ? `нажмите «Переснять грань ${done + 1}»` : 'нажмите «Переснять» под камерой и снимите её заново';
         statusNote = `Грань ${done + 1} очень похожа на грань ${twin + 1} — может, кубик забыли повернуть? Если так, ${how}.`;
       } else {
         statusWarn = false;
@@ -599,6 +721,8 @@ export default {
       if (phase === 'recognizing' || phase === 'review' || phase === 'decoding') return;
       haptic.select();
       step = k;
+      // Переснимаем другую грань, чем собирались: правки человека сбросятся только на ней.
+      if (retake) retakeFace = FACE_STEPS[k].face;
       statusWarn = false;
       statusNote = samples[k] ? `Переснимаем грань ${k + 1}.` : '';
       if (mode === 'photo') {
@@ -662,7 +786,8 @@ export default {
       statusNote = '';
       statusWarn = false;
       destroyReview();
-      delete ctx.session.scanDraft;
+      clearScanDraft(ctx.session);
+      guardClosing();
       phase = mode === 'photo' ? 'pick' : 'intro';
       renderCapture();
     }
@@ -689,6 +814,8 @@ export default {
       if (phase === 'cam-error') {
         const code = camError ? camError.code : 'failed';
         const hard = ['denied', 'notFound', 'unsupported', 'insecure'].includes(code);
+        // Выбор способа («Мой кубик») запомнит: камера здесь не работает — первым предложит фото.
+        if (hard) ctx.session.cameraTrouble = code;
         const retry = cameraAvailable() && code !== 'unsupported' && code !== 'insecure'
           ? h('button', {
             class: `btn ${hard ? 'btn-secondary' : 'btn-primary'} btn-lg btn-block`, type: 'button', 'data-act': 'camera-retry',
@@ -700,6 +827,14 @@ export default {
           h('div', { class: 'h2' }, code === 'stopped' ? 'Камера выключена' : 'Камера не включилась'),
           h('div', { class: 'callout danger' }, h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '⚠️'),
             h('span', {}, camError ? camError.message : CAMERA_MESSAGES.failed)),
+          code === 'denied' ? h('div', { class: 'callout tip', 'data-role': 'camera-howto' },
+            h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '🔧'),
+            h('div', {},
+              h('span', {}, 'Где разрешить камеру:'),
+              h('ol', { class: 'scn-howto' },
+                h('li', {}, 'iPhone: Настройки → Telegram → Камера.'),
+                h('li', {}, 'Android: Настройки → Приложения → Telegram → Разрешения → Камера.'),
+                h('li', {}, 'Вернитесь сюда и нажмите «Попробовать снова».')))) : null,
           hard ? null : retry,
           h('button', {
             class: `btn ${hard ? 'btn-primary' : 'btn-secondary'} btn-lg btn-block`, type: 'button', 'data-act': 'to-photo',
@@ -714,6 +849,8 @@ export default {
           h('div', { class: 'scn-bigico', 'aria-hidden': 'true' }, icon('image')),
           h('div', { class: 'h2' }, `Фото грани ${step + 1}`),
           h('p', {}, 'Сфотографируйте грань или выберите снимок из галереи. Грань должна быть видна целиком, прямо и без бликов.'),
+          h('div', { class: 'ic-hold-row scn-pick-top' }, h('span', {}, 'Вверху снимка —'),
+            colorChip(FACE_STEPS[step].top, `${COLOR_INFO[FACE_STEPS[step].top].m} центр`)),
           photoError ? h('div', { class: 'callout danger', role: 'alert' },
             h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '⚠️'), h('span', {}, photoError)) : null,
           fileButton('Выбрать фото', 'btn btn-primary btn-lg btn-block'),
@@ -735,7 +872,7 @@ export default {
         class: 'scn-side', type: 'button', 'data-act': 'prev', disabled: !canPrev,
         'aria-label': canPrev ? `Переснять предыдущую грань ${step}` : 'Переснять предыдущую грань',
         onclick: () => jumpTo(step - 1),
-      }, h('span', { class: 'scn-side-ico' }, icon('undo')), h('span', { 'aria-hidden': 'true' }, 'Назад'));
+      }, h('span', { class: 'scn-side-ico' }, icon('undo')), h('span', { 'aria-hidden': 'true' }, 'Переснять'));
       const cooling = performance.now() - shotAt < SHOT_COOLDOWN_MS;
       const shot = h('button', {
         class: 'scn-shot', type: 'button', 'data-act': 'shot', 'aria-label': `Снять грань ${step + 1}`,
@@ -820,7 +957,13 @@ export default {
       }
       if (phase !== 'live') paintDots(guideDots, null);
       panel.replaceChildren(...panelFor());
-      if (phase === 'align') layoutPhoto();
+      if (phase === 'align') {
+        layoutPhoto();
+        if (photo && photo.fresh) {
+          photo.fresh = false;
+          revealAlign();
+        }
+      }
       controls.hidden = phase !== 'live';
       controls.replaceChildren(...controlsFor());
       const st = statusFor();
@@ -838,22 +981,47 @@ export default {
       status.classList.toggle('warn', warn);
       status.hidden = !camPhase && !st;
       alt.replaceChildren(...altFor());
+      if (camPhase) {
+        // Камера включается: подсказка грани, видео и кнопка — с верха экрана.
+        if (phase === 'starting' && window.scrollY > 0) window.scrollTo({ top: 0, behavior: 'auto' });
+        fitCamera();
+      } else {
+        captureRoot.classList.remove('scn-compact');
+      }
     }
 
     // ── Распознавание ──
+    /**
+     * Распознать все 54 клетки по снимкам; keep — правки человека (поверх распознанного).
+     * → { state, low, overrides, nearest, alternative } (бросает, если распознать не вышло).
+     */
+    function classifyAll(keep) {
+      const s54 = new Array(54);
+      FACE_STEPS.forEach((st, k) => {
+        const base = faceBase(st.face);
+        for (let j = 0; j < 9; j++) s54[base + j] = samples[k][j];
+      });
+      const res = classifyStickers(s54);
+      let state = res.state;
+      for (const [i, c] of keep) state = setSticker(state, i, c);
+      const low = new Set();
+      res.confidence.forEach((c, i) => { if (c < LOW_CONFIDENCE && !keep.has(i)) low.add(i); });
+      // Клетка выглядит на снимке другим цветом, чем вышло в итоге («по 9 каждого цвета»
+      // или детали поменяли её цвет) — её тоже стоит сверить с кубиком.
+      res.nearest.forEach((c, i) => { if (i % 9 !== 4 && c !== res.state[i] && !keep.has(i)) low.add(i); });
+      return { state, low, overrides: keep, nearest: res.nearest, alternative: res.alternative };
+    }
+
     function recognize() {
       stopCamera();
       phase = 'recognizing';
       renderCapture();
       later(() => {
-        const s54 = new Array(54);
-        FACE_STEPS.forEach((st, k) => {
-          const base = faceBase(st.face);
-          for (let j = 0; j < 9; j++) s54[base + j] = samples[k][j];
-        });
-        let res;
+        const keep = review ? new Map(review.overrides) : new Map();
+        if (retakeFace) for (const i of [...keep.keys()]) if (faceOf(i) === retakeFace) keep.delete(i);
+        let next;
         try {
-          res = classifyStickers(s54);
+          next = classifyAll(keep);
         } catch {
           haptic.error();
           camError = new CameraError('failed', 'Не получилось распознать цвета. Переснимите грани при ровном свете или введите кубик вручную.');
@@ -861,18 +1029,56 @@ export default {
           renderCapture();
           return;
         }
-        const keep = review ? new Map(review.overrides) : new Map();
-        if (retakeFace) for (const i of [...keep.keys()]) if (faceOf(i) === retakeFace) keep.delete(i);
         retakeFace = null;
-        let state = res.state;
-        for (const [i, c] of keep) state = setSticker(state, i, c);
-        const low = new Set();
-        res.confidence.forEach((c, i) => { if (c < LOW_CONFIDENCE && !keep.has(i)) low.add(i); });
-        review = { state, low, overrides: keep };
+        review = next;
         shownErr = null;
+        errorsOpen = false;
         saveDraft();
         showReview();
       }, 60);
+    }
+
+    /**
+     * Грани сняты повёрнутыми, зеркально или не по порядку: переставить снимки (и правки
+     * человека) так, как их надо было снять. moves — [{face, from, perm}]: клетка q грани face
+     * берётся из клетки perm[q] грани from. Потом распознать заново — сомнения, которые
+     * появились из-за неверно снятой грани, уходят. expected — кубик, который должен выйти.
+     */
+    function applyFaceMoves(moves, expected) {
+      const old = { samples: samples.slice(), thumbs: thumbs.slice(), sources: sources.slice(), overrides: new Map(review.overrides) };
+      const keep = new Map(old.overrides);
+      for (const m of moves) for (const i of faceIndices(m.face)) keep.delete(i);
+      for (const m of moves) {
+        const to = STEP_OF_FACE[m.face];
+        const from = STEP_OF_FACE[m.from];
+        samples[to] = m.perm.map((q) => old.samples[from][q]);
+        thumbs[to] = old.thumbs[from] ? m.perm.map((q) => old.thumbs[from][q]) : null;
+        sources[to] = old.sources[from];
+        const base = faceBase(m.face);
+        const src = faceBase(m.from);
+        m.perm.forEach((q, j) => { if (old.overrides.has(src + q)) keep.set(base + j, old.overrides.get(src + q)); });
+      }
+      let next = null;
+      try { next = classifyAll(keep); } catch { next = null; }
+      if (next && next.state !== expected) {
+        // Распознавание с новыми снимками вышло чуть иначе: оставим исправленный кубик, а клетки,
+        // где они расходятся, отметим — пусть человек сверит.
+        for (let i = 0; i < 54; i++) {
+          if (next.state[i] === expected[i] || keep.has(i)) continue;
+          next.overrides.set(i, expected[i]);
+          next.low.add(i);
+        }
+        next.state = expected;
+      }
+      if (next) {
+        review = next;
+      } else {
+        applyReviewState(expected);
+        return;
+      }
+      shownErr = null;
+      errorsOpen = false;
+      saveDraft();
     }
 
     // ── Проверка ──
@@ -940,7 +1146,14 @@ export default {
       }
       review.state = next;
       shownErr = null;
+      errorsOpen = false;
       saveDraft();
+    }
+
+    /** Центры, которые распознались не так, как грани снимали по подсказке. */
+    function oddCentres() {
+      return FACE_STEPS.map((st, k) => ({ k, got: review.state[CENTERS[st.face]], want: st.front }))
+        .filter((x) => x.got !== x.want);
     }
 
     /**
@@ -948,9 +1161,7 @@ export default {
      * перепутаны ровно два цвета (обычно красный и оранжевый) — поменять их одним касанием;
      * если кубик не сходится — скорее всего, грани сняты не по порядку: переснять их.
      */
-    function centresHint(ok) {
-      const odd = FACE_STEPS.map((st, k) => ({ k, got: review.state[CENTERS[st.face]], want: st.front }))
-        .filter((x) => x.got !== x.want);
+    function centresHint(ok, odd) {
       if (!odd.length) return null;
       const where = odd.map((x) => `на грани ${x.k + 1} («${FACE_STEPS[x.k].place}») ждали ${COLOR_INFO[x.want].m}, а вышел ${COLOR_INFO[x.got].m}`);
       const pair = odd.length === 2 && odd[0].got === odd[1].want && odd[1].got === odd[0].want ? [odd[0].got, odd[1].got] : null;
@@ -971,7 +1182,7 @@ export default {
       } else {
         advice = ok
           ? 'Если ваш кубик раскрашен обычно, сверьте развёртку с ним и поправьте цвета.'
-          : 'Возможно, грани сняты не по порядку или не той стороной. Переснимите их по подсказке.';
+          : 'Возможно, грани сняты не по порядку или не той стороной. Переснимите их по подсказке — замечания ниже, скорее всего, из-за этого.';
         if (!ok) {
           for (const x of odd.slice(0, 3)) {
             actions.push(h('button', {
@@ -988,21 +1199,95 @@ export default {
           actions.length ? h('div', { class: 'scn-centres-actions' }, actions) : null));
     }
 
+    /** Две грани сняты не так (повёрнуты, зеркально, не по порядку) — ответ запоминаем. */
+    function pairFixFor(state, swap) {
+      if (pairCache.state !== state || pairCache.swap !== swap) {
+        let fix = null;
+        try { fix = suggestFacePairFix(state, { swap }); } catch { fix = null; }
+        pairCache = { state, swap, fix };
+      }
+      return pairCache.fix;
+    }
+
+    function pairFixCard(fix) {
+      const ks = fix.faces.map((f) => STEP_OF_FACE[f]).sort((x, y) => x - y);
+      const [n1, n2] = ks.map((k) => k + 1);
+      const names = `${n1} («${FACE_STEPS[ks[0]].place}») и ${n2} («${FACE_STEPS[ks[1]].place}»)`;
+      const rotateOnly = fix.kinds.every((x) => x === 'rotate' || x === 'same');
+      let text;
+      let label;
+      if (fix.swap) {
+        text = `Похоже, грани ${names} сняты не в том порядке. Цвета распознаны верно — грани в рамке.`;
+        label = `Поменять грани ${n1} и ${n2} местами`;
+      } else {
+        text = rotateOnly
+          ? `Похоже, грани ${names} сняты повёрнутыми. Цвета распознаны верно — грани в рамке.`
+          : `Похоже, грани ${names} сняты повёрнутыми или зеркально. Цвета распознаны верно — грани в рамке.`;
+        label = rotateOnly ? `Повернуть грани ${n1} и ${n2}` : `Исправить грани ${n1} и ${n2}`;
+        // Как держать кубик при съёмке: вверху кадра — сторона из подсказки.
+        const k0 = ks[0];
+        if (sources[k0] === 'photo') text += ' На фото вверху должна быть сторона из подсказки «Вверху снимка».';
+        else text += ' Снимая, держите вверху сторону из подсказки «Сверху».';
+      }
+      const checked = review.state;
+      return h('div', { class: 'callout warn scn-pairfix', 'data-role': 'pair-fix' },
+        h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '🧭'),
+        h('div', {},
+          h('span', {}, text),
+          h('div', { class: 'scn-centres-actions' },
+            h('button', {
+              class: 'btn btn-primary btn-sm', type: 'button', 'data-fix': fix.swap ? 'pair-swap' : 'pair',
+              onclick: () => {
+                if (review.state !== checked) return;
+                applyFaceMoves(fix.moves, fix.state);
+                haptic.success();
+                toast(fix.swap ? 'Грани поменялись местами.' : 'Грани исправлены.');
+                updateReview();
+              },
+            }, icon(fix.swap ? 'refresh' : 'rotate', 18), label),
+            ks.map((k) => h('button', {
+              class: 'btn btn-secondary btn-sm', type: 'button', 'data-act': 'retake-face', 'data-step': String(k),
+              onclick: () => { haptic.light(); startRetake(k); },
+            }, icon('camera', 18), `Переснять грань ${k + 1}`)))));
+    }
+
+    /** Одна грань снята повёрнутой или зеркально: исправить снимок и распознать заново. */
+    function applyFaceFix(fix) {
+      applyFaceMoves([{ face: fix.face, from: fix.face, perm: fix.perm }], fix.state);
+    }
+
+    let errSetNow = new Set(); // какие клетки сейчас отмечены как ошибки (для листа грани)
+
     function updateReview(first = false) {
       if (!review || !reviewEls) return;
       const res = validateState(review.state);
       reviewErrors = res.ok ? [] : withStickerFix(res.errors, review.state);
       const all = new Set(reviewErrors.flatMap((e) => errorCells(e)));
-      const errSet = shownErr || all;
+      // Кубик не сходится, а на снимке клетки выглядят иначе, чем в итоге: если вернуть
+      // увиденный цвет (и поправить ещё одну клетку) достаточно — предложим одним касанием.
+      const recFix = res.ok ? null : suggestRecognitionFix(review.state, review.nearest, review.overrides);
+      const odd = oddCentres();
+      // Есть простое исправление одной клетки или одной грани — пары граней не ищем.
+      const simple = recFix || reviewErrors.some((e) => e.stickerFix || suggestFaceFix(review.state, e));
+      const pairFix = res.ok || simple ? null : pairFixFor(review.state, odd.length > 0);
+      // Если понятно, в чём дело (две клетки, две грани, порядок граней), остальные замечания —
+      // следствие: на развёртке их не обводим и список сворачиваем, пока человек не попросит.
+      const collapse = !res.ok && Boolean(recFix || pairFix || odd.length);
+      const errSet = shownErr || (collapse && !errorsOpen ? new Set() : all);
+      errSetNow = errSet;
+      let focus;
+      if (recFix) focus = recFix.cells.map((c) => c.i);
+      else if (pairFix) focus = pairFix.faces.flatMap((f) => faceIndices(f));
+      else focus = [...review.low, ...(!res.ok ? odd.map((x) => CENTERS[FACE_STEPS[x.k].face]) : [])];
       reviewNet.setState(review.state);
-      reviewNet.setHighlight([...review.low], 'focus');
+      reviewNet.setHighlight(focus, 'focus');
       reviewNet.setHighlight([...errSet], 'error');
       const { statusBox, centresBox, faceChips, errBox, footNote, btnGo, legend, legendFocus, legendErr } = reviewEls;
       const low = review.low.size;
       // Легенда — только для того, что сейчас отмечено на развёртке.
-      legendFocus.hidden = !low;
+      legendFocus.hidden = !focus.length;
       legendErr.hidden = !errSet.size;
-      legend.hidden = !low && !errSet.size;
+      legend.hidden = legendFocus.hidden && !errSet.size;
       let callout;
       if (res.ok && low) {
         callout = h('div', { class: 'callout warn' }, h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '👀'),
@@ -1011,7 +1296,33 @@ export default {
       } else if (res.ok) {
         callout = h('div', { class: 'callout tip' }, h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '✓'),
           h('span', {}, 'Всё сходится! Сверьте развёртку с кубиком и нажмите «Всё верно».'));
-      } else if (reviewErrors.length >= 4) {
+      } else if (recFix) {
+        const n = recFix.cells.length;
+        const checked = review.state;
+        const [a, b] = recFix.cells;
+        callout = h('div', { class: 'callout warn scn-recfix', 'data-role': 'recognition-fix' },
+          h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '🔎'),
+          h('div', {},
+            h('span', {}, n === 1
+              ? `Похоже, одна клетка распознана неверно: на снимке она ${COLOR_INFO[a.to].f}, а не ${COLOR_INFO[a.from].f}. Она в рамке — сверьте с кубиком.`
+              : `Похоже, распознавание перепутало две клетки: одна на самом деле ${COLOR_INFO[a.to].f}, другая — ${COLOR_INFO[b.to].f}. Они в рамке — сверьте с кубиком.`),
+            h('div', { class: 'scn-centres-actions' }, h('button', {
+              class: 'btn btn-primary btn-sm', type: 'button', 'data-fix': 'recognition',
+              onclick: () => {
+                if (review.state !== checked) return;
+                applyReviewState(recFix.state);
+                haptic.success();
+                toast(n === 1 ? 'Клетка исправлена.' : 'Обе клетки исправлены.');
+                updateReview();
+              },
+            }, icon('check', 18), n === 1 ? 'Исправить клетку' : 'Исправить обе клетки'))));
+      } else if (pairFix) {
+        callout = pairFixCard(pairFix);
+      } else if (odd.length) {
+        callout = h('div', { class: 'callout danger' }, h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '⚠️'),
+          h('span', {}, 'Кубик пока не сходится. Сначала проверьте порядок граней — подсказка ниже.'));
+      } else if (reviewErrors.length >= 4 && low >= 4) {
+        // «Свет» — только когда распознавание и правда сомневается во многих клетках.
         callout = h('div', { class: 'callout danger' }, h('span', { class: 'callout-icon', 'aria-hidden': 'true' }, '⚠️'),
           h('span', {}, 'Цвета распознались неточно — ошибок много. Проще переснять грани при ровном свете, '
             + 'без бликов, или поправить клетки в редакторе граней.'));
@@ -1020,21 +1331,23 @@ export default {
           h('span', {}, 'Кубик пока не сходится. Ниже — что поправить. Нажмите на клетку, чтобы сменить цвет.'));
       }
       statusBox.replaceChildren(callout);
-      const hint = centresHint(res.ok);
+      const hint = pairFix && pairFix.swap ? null : centresHint(res.ok, odd);
       centresBox.replaceChildren(...(hint ? [hint] : []));
       const marks = {};
+      const focusSet = new Set(focus);
       FACE_STEPS.forEach((st, k) => {
         const idx = faceIndices(st.face);
-        if (idx.some((i) => all.has(i))) marks[k] = 'warn';
+        if (idx.some((i) => errSet.has(i))) marks[k] = 'warn';
+        else if (idx.some((i) => focusSet.has(i))) marks[k] = 'check';
       });
       faceChips.update(review.state, -1, { marks });
-      errBox.replaceChildren(...(reviewErrors.length ? [renderErrors(reviewErrors, {
+      const errorList = () => renderErrors(reviewErrors, {
         title: reviewErrors.length > 1 ? `Нужно поправить (${reviewErrors.length})` : 'Нужно поправить',
         limit: 3,
         onShow: (err) => {
           shownErr = new Set(errorCells(err));
           updateReview();
-          root.querySelector('.scn-netbox').scrollIntoView({ block: 'center', behavior: 'smooth' });
+          root.querySelector('.scn-netbox').scrollIntoView({ block: 'center', behavior: scrollBehavior() });
         },
         actions: (err) => {
           const out = [];
@@ -1058,7 +1371,7 @@ export default {
               class: 'btn btn-primary btn-sm', type: 'button', 'data-fix': fix.kind,
               onclick: () => {
                 if (review.state !== checked) return;
-                applyReviewState(fix.state);
+                applyFaceFix(fix);
                 haptic.success();
                 toast(fix.kind === 'rotate' ? 'Грань повёрнута.' : 'Грань отражена.');
                 updateReview();
@@ -1074,7 +1387,17 @@ export default {
           }
           return out;
         },
-      })] : []));
+      });
+      if (!reviewErrors.length) errBox.replaceChildren();
+      else if (collapse && !errorsOpen) {
+        const n = reviewErrors.length;
+        errBox.replaceChildren(h('button', {
+          class: 'btn btn-ghost btn-block', type: 'button', 'data-act': 'show-errors', 'aria-expanded': 'false',
+          onclick: () => { haptic.light(); errorsOpen = true; updateReview(); },
+        }, icon('list', 18), `Все замечания проверки (${n})`));
+      } else {
+        errBox.replaceChildren(errorList());
+      }
       btnGo.disabled = !res.ok;
       footNote.textContent = res.ok
         ? (low ? 'Если отмеченные клетки совпадают с кубиком — можно дальше.' : 'Кубик введён верно.')
@@ -1096,8 +1419,24 @@ export default {
       const source = sources.every((s) => s === 'camera') ? 'scan' : 'photo';
       finishCube(ctx, sheets, review.state, source, {
         onScramble: () => ctx.navigate('/cube', { query: { flow: 'scramble' } }),
-        onChosen: () => { delete ctx.session.scanDraft; },
+        onChosen: () => {
+          clearScanDraft(ctx.session);
+          setClosingConfirmation(false);
+        },
       });
+    }
+
+    /**
+     * Сомнительная клетка: между какими цветами выбирало распознавание — «Это жёлтая или
+     * оранжевая? Сверьте с кубиком». Для обычной клетки — null.
+     */
+    function doubtPrompt(i) {
+      if (!review || !review.low.has(i)) return null;
+      const cur = review.state[i];
+      const seen = review.nearest && review.nearest[i];
+      const alt = seen && seen !== cur ? seen : review.alternative && review.alternative[i];
+      if (!COLOR_INFO[cur] || !COLOR_INFO[alt] || alt === cur) return null;
+      return `Распознавание сомневается: эта клетка ${COLOR_INFO[cur].f} или ${COLOR_INFO[alt].f}? Сверьте с кубиком и выберите цвет ниже.`;
     }
 
     function openFaceSheet(k, cell = -1) {
@@ -1123,12 +1462,13 @@ export default {
         onSelect: (c) => applyColor(c),
       });
       function paint() {
-        const all = new Set(reviewErrors.flatMap((e) => errorCells(e)));
-        const errs = new Set(faceIndices(face).filter((i) => (shownErr || all).has(i)).map((i) => i - base));
+        // Те же ошибки, что обведены на развёртке.
+        const errs = new Set(faceIndices(face).filter((i) => errSetNow.has(i)).map((i) => i - base));
         grid.render(faceIndices(face).map((i) => review.state[i]), { selected: sel, doubts: doubtsOf(), errors: errs });
         pal.update({ counts: colorCounts(review.state), selected: sel >= 0 ? review.state[base + sel] : undefined });
         prompt.textContent = sel === 4 ? 'Это центр грани. Меняйте его, только если цвет распознан неверно.'
-          : sel >= 0 ? 'Какого цвета выделенная клетка? Выберите ниже.' : 'Нажмите на клетку, которую нужно поправить.';
+          : sel >= 0 ? doubtPrompt(base + sel) || 'Какого цвета выделенная клетка? Выберите ниже.'
+            : 'Нажмите на клетку, которую нужно поправить.';
       }
       function applyColor(c) {
         if (sel < 0) {
@@ -1191,7 +1531,10 @@ export default {
         renderCapture();
       }
     };
-    const onResize = () => { if (phase === 'align') layoutPhoto(); };
+    const onResize = () => {
+      if (phase === 'align') layoutPhoto();
+      else if (phase === 'live' || phase === 'starting') fitCamera();
+    };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('resize', onResize);
     const offSettings = onChange((key) => {
@@ -1199,6 +1542,7 @@ export default {
     });
 
     // ── Старт ──
+    guardClosing();
     if (restoredCount === 6 && review) {
       showReview();
     } else if (restoredCount === 6) {
@@ -1223,14 +1567,14 @@ export default {
       for (const t of timers) clearTimeout(t);
       timers.clear();
       if (photoRaf) cancelAnimationFrame(photoRaf);
+      if (fitRaf) cancelAnimationFrame(fitRaf);
+      setClosingConfirmation(false);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('resize', onResize);
       offSettings();
       sheets.closeAll();
       destroyReview();
       video.srcObject = null;
-      // Пока грузится следующий экран, старая разметка ещё видна: касания по ней не должны срабатывать.
-      root.inert = true;
     };
   },
 };

@@ -1,5 +1,5 @@
 // Тренировка: восемь этапов метода по отдельности (с числом тренировок) и другие тренажёры —
-// виртуальный кубик, таймер, шпаргалка алгоритмов.
+// виртуальный кубик, таймер, шпаргалка формул.
 
 import { h, mount, icon, listButton } from '../core/ui.js';
 import { haptic } from '../core/telegram.js';
@@ -83,7 +83,7 @@ export default {
               onClick: () => go('/timer'),
             }),
             moreItem('algs', {
-              icon: 'list', title: 'Шпаргалка алгоритмов', subtitle: 'Все формулы метода в одном месте',
+              icon: 'list', title: 'Шпаргалка формул', subtitle: 'Все формулы метода в одном месте',
               onClick: () => go('/algs'),
             })))));
     }

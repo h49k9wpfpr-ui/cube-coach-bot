@@ -16,6 +16,12 @@ function versionAtLeast(v) {
   }
 }
 
+/**
+ * Есть ли системная кнопка «Назад» Telegram (Bot API 6.1+). В старых клиентах (6.0) её нет —
+ * тогда, как и в обычном браузере, работает своя кнопка в шапке (#topbar-back).
+ */
+export const nativeBackButton = Boolean(inTelegram && WebApp.BackButton && versionAtLeast('6.1'));
+
 let hapticsEnabled = true;
 export function setHapticsEnabled(on) {
   hapticsEnabled = Boolean(on);
@@ -64,6 +70,8 @@ export function initTelegram() {
   const root = document.documentElement;
   if (!inTelegram) return;
   root.classList.add('tg');
+  // Своя кнопка «Назад» в шапке прячется, только если у Telegram есть системная.
+  root.classList.toggle('tg-native-back', nativeBackButton);
   root.dataset.platform = WebApp.platform || 'unknown';
   try { WebApp.ready(); } catch { /* ignore */ }
   try { WebApp.expand(); } catch { /* ignore */ }
@@ -79,14 +87,29 @@ export function initTelegram() {
   } catch { /* ignore */ }
 }
 
-let backHandler = null;
-const nativeBack = () => { if (backHandler) backHandler(); };
+/*
+ * Кнопка «Назад». Одна на всё приложение: в Telegram — системная (если клиент её умеет,
+ * nativeBackButton), иначе — своя в шапке (#topbar-back). Её действие — верхнее из стека:
+ *   • базовое действие экрана — setBackButton(visible, onClick) (оболочка ставит его на каждом
+ *     переходе, экран может заменить через ctx.setBackHandler);
+ *   • поверх — «временные» действия: открытый нижний лист (ui.sheet) кладёт pushBackHandler()
+ *     и снимает его при закрытии, и кнопка снова делает то, что делала до листа.
+ * Пока стек не пуст, кнопка видна даже на корневом экране.
+ */
+let baseBack = null; // функция базового действия или null (кнопка скрыта)
+const overlays = []; // временные действия, верхнее — последнее
 
-/** Показать/скрыть кнопку «Назад» (в Telegram — системную, иначе — свою в шапке). */
-export function setBackButton(visible, onClick) {
-  backHandler = visible ? onClick : null;
-  const own = document.getElementById('topbar-back');
-  if (inTelegram && WebApp.BackButton && versionAtLeast('6.1')) {
+function topBack() {
+  return overlays.length ? overlays[overlays.length - 1] : baseBack;
+}
+const nativeBack = () => {
+  const fn = topBack();
+  if (fn) fn();
+};
+
+function applyBack() {
+  const visible = Boolean(topBack());
+  if (nativeBackButton) {
     try {
       WebApp.BackButton.offClick(nativeBack);
       if (visible) {
@@ -97,10 +120,38 @@ export function setBackButton(visible, onClick) {
       }
     } catch { /* ignore */ }
   }
+  const own = typeof document !== 'undefined' ? document.getElementById('topbar-back') : null;
   if (own) {
     own.hidden = !visible;
-    own.onclick = visible ? onClick : null;
+    own.onclick = visible ? nativeBack : null;
   }
+}
+
+/**
+ * Базовое действие кнопки «Назад» (в Telegram — системная, иначе — своя в шапке):
+ * visible=false — скрыть. Временные действия (открытые листы) остаются поверх.
+ */
+export function setBackButton(visible, onClick) {
+  baseBack = visible && typeof onClick === 'function' ? onClick : null;
+  applyBack();
+}
+
+/**
+ * Временно перехватить «Назад» (например, пока открыт лист: «Назад» закрывает его).
+ * → pop(): снять перехват, кнопка снова делает прежнее. pop() можно звать сколько угодно раз.
+ */
+export function pushBackHandler(fn) {
+  const entry = () => fn();
+  overlays.push(entry);
+  applyBack();
+  let popped = false;
+  return () => {
+    if (popped) return;
+    popped = true;
+    const i = overlays.lastIndexOf(entry);
+    if (i >= 0) overlays.splice(i, 1);
+    applyBack();
+  };
 }
 
 /** Просить подтверждение перед закрытием (например, во время сборки). */

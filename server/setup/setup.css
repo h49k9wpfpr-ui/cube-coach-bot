@@ -260,6 +260,9 @@ h3 {
 .fact dt { color: var(--muted); font-size: 15px; }
 .fact dd { margin: 0; overflow-wrap: anywhere; }
 .fact dd.mono { font-family: var(--mono); }
+.fact-note { display: block; margin-top: 2px; font-size: 15px; color: var(--muted); }
+.fact-note.is-ok { color: var(--ok); }
+.fact-note.is-warn { color: var(--warn); font-weight: 600; }
 
 .alert {
   margin: 16px 0 0;
@@ -452,6 +455,16 @@ input.is-valid { border-color: var(--ok); }
 
 .field-msg.is-error { color: var(--err); }
 .field-msg.is-ok { color: var(--ok); }
+.field-msg.is-pending { color: var(--muted); }
+/* Тренажёр по адресу не открывается: не ошибка ввода (сохранить можно), а предупреждение. */
+.field-msg.is-warn {
+  color: var(--text);
+  background: var(--warn-soft);
+  border-left: 4px solid var(--warn);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+input.is-warn { border-color: var(--warn); }
 
 .submit-row {
   display: flex;

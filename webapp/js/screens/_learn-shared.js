@@ -6,8 +6,12 @@ import { h, icon, plural } from '../core/ui.js';
 import { haptic } from '../core/telegram.js';
 import { getProgress } from '../core/storage.js';
 import { CubePlayer, moveChip } from '../core/widgets.js';
-import { SOLVED, applyMove, applyMoves, invertMoves, parseMoves } from '../cube/model.js';
+import { parseMoves } from '../cube/model.js';
+import { facing } from '../render/cube3d.js';
 import { LESSONS } from '../content/lessons.js';
+import { algDemo, demoPlace, FIGURE_VIEWS } from './_learn-demos.js';
+
+export { algDemo };
 
 // ---------------------------------------------------------------------------
 // Прогресс и защита от двойного касания
@@ -63,9 +67,12 @@ export function guardedNavigate(ctx, ms = 700) {
 }
 
 // ---------------------------------------------------------------------------
-// Уроки: группы и номера шагов
+// Уроки: группы и номера этапов
 
-/** Уроки метода (у них есть этап решателя) — «Шаг 1…8». */
+/**
+ * Уроки метода (у них есть этап решателя) — «Этап 1…8». Это слово — для восьми этапов
+ * везде (уроки, шпаргалка, помощник, тренировка); «шаг» в помощнике — часть этапа.
+ */
 export const METHOD_LESSONS = LESSONS.filter((l) => l.stage);
 const FIRST_METHOD = LESSONS.findIndex((l) => l.stage);
 
@@ -75,8 +82,8 @@ export function lessonGroup(lesson) {
   return LESSONS.indexOf(lesson) < FIRST_METHOD ? 'basics' : 'next';
 }
 
-/** Номер шага метода (1…8) или 0. */
-export function stepNumber(lesson) {
+/** Номер этапа метода (1…8) или 0. */
+export function stageNumber(lesson) {
   return METHOD_LESSONS.indexOf(lesson) + 1;
 }
 
@@ -160,11 +167,6 @@ export function playerSkeleton({ size = 'sm', strip = true } = {}) {
 // ---------------------------------------------------------------------------
 // Алгоритмы
 
-/** Старт демонстрации: кубик жёлтым вверх; после формулы он собран. */
-export function algDemoStart(alg) {
-  return applyMoves(applyMove(SOLVED, 'z2'), invertMoves(alg.moves));
-}
-
 /**
  * Крупная формула фишками; sync(i) подсвечивает сделанные и текущий ход (null — сброс).
  * Формулу из 8 ходов показываем двумя половинами по 4 — так её проще читать и запоминать.
@@ -191,16 +193,101 @@ export function formulaChips(moves, { label = 'Формула' } = {}) {
 }
 
 /**
- * Проигрыватель-демонстрация алгоритма (кубик жёлтым вверх, в конце собран).
- * Лента ходов — сами фишки формулы (chips). Возвращает CubePlayer.
+ * Кнопка «Посмотреть снизу» / «Посмотреть сзади» (altName — ключ FIGURE_VIEWS) для кубика
+ * примера или демонстрации. На телефоне кубик в тексте крутится пальцем только вбок, а с
+ * обычного вида видны лишь верх, перед и право. Подпись всегда по настоящему виду: кубик
+ * можно повернуть и пальцем, а двойное касание по нему возвращает обычный вид.
+ * → { el, attach(player) }: кнопка работает, когда к ней привязан CubePlayer (он может
+ * появиться позже — кубики в уроке создаются лениво).
  */
-export function createAlgPlayer(container, { start, moves, chips, size = 'sm' }) {
+export function viewToggle(altName) {
+  const alt = FIGURE_VIEWS[altName];
+  const btn = h('button', {
+    class: 'btn btn-ghost lrn-view', type: 'button', 'aria-pressed': 'false', dataset: { act: 'view', view: altName },
+  });
+  let player = null;
+  let shown = null;
+  const label = (away) => {
+    if (away === shown) return;
+    shown = away;
+    btn.replaceChildren(icon('rotate'), away ? alt.hide : alt.show);
+    btn.setAttribute('aria-pressed', String(away));
+  };
+  const live = () => Boolean(player && !player.destroyed);
+  // Нужная грань (низ или зад) смотрит на зрителя — значит, кубик сейчас показан «оттуда».
+  const isAway = () => facing(player.cube.view, alt.normal) > 0;
+  const sync = () => { if (live()) label(isAway()); };
+  label(false);
+  btn.addEventListener('click', () => {
+    if (!live()) return;
+    const away = !isAway();
+    haptic.light();
+    player.cube.setView(away ? alt.view : alt.home, { animate: true });
+    label(away);
+  });
+  return {
+    el: btn,
+    attach(p) {
+      player = p;
+      const later = () => setTimeout(sync, 0);
+      p.stage.addEventListener('pointerup', later);
+      p.stage.addEventListener('pointercancel', later);
+      sync();
+    },
+  };
+}
+
+/**
+ * Подсказка над демонстрацией формулы, которую делают не один раз или с ходами после неё:
+ * «Повтор 1 из 2», «Затем U — верх влево». sync(i) — сколько ходов демонстрации сделано
+ * (null — сброс); ведёт и фишки формулы (chips): на втором повторе они загораются заново.
+ * el — null, если формулу делают один раз и после неё ничего нет.
+ */
+export function algDemoTrack(demo, chips) {
+  const rep = demo.times > 1
+    ? h('span', { class: 'badge lrn-demo-rep', dataset: { demo: 'rep' } })
+    : null;
+  const afterChips = demo.after.map((m) => moveChip(m, { role: 'listitem' }));
+  const after = afterChips.length
+    ? h('span', { class: 'lrn-demo-after', dataset: { demo: 'after' } },
+      h('span', { class: 'lrn-demo-then' }, 'Затем'),
+      h('span', { class: 'lrn-formula', role: 'list', 'aria-label': `Затем: ${demo.after.join(' ')}` }, afterChips),
+      demo.afterHint ? h('span', { class: 'lrn-demo-then' }, `— ${demo.afterHint}`) : null)
+    : null;
+  // role listitem: в шпаргалке подсказка стоит в списке фишек формулы, сразу за ними.
+  const el = rep || after ? h('div', { class: 'lrn-demo-plan', role: 'listitem' }, rep, after) : null;
+  return {
+    el,
+    sync(i) {
+      const place = i === null ? null : demoPlace(demo, i);
+      chips.sync(place && place.chip !== null ? place.chip : null);
+      if (rep) {
+        rep.textContent = `Повтор ${place ? place.rep : 1} из ${demo.times}`;
+        rep.classList.toggle('success', Boolean(place && place.done));
+      }
+      // Как и у формулы: в конце фишки снова обычные — всё сделано.
+      afterChips.forEach((c, k) => {
+        c.classList.toggle('done', Boolean(place) && place.after !== null && k < place.after);
+        c.classList.toggle('current', Boolean(place) && place.after === k);
+      });
+    },
+  };
+}
+
+/**
+ * Проигрыватель-демонстрация алгоритма (кубик жёлтым вверх, в конце собран).
+ * Лента ходов — сами фишки формулы (chips) или подсказка track (algDemoTrack), если формулу
+ * делают не один раз. touchAction — см. Cube3D ('pan-y' в тексте урока). Возвращает CubePlayer.
+ */
+export function createAlgPlayer(container, { start, moves, chips, track, size = 'sm', touchAction }) {
+  const lead = track || chips;
   return new CubePlayer(container, {
     start,
     moves,
     size,
+    touchAction,
     showStrip: false,
-    onStep: (i, p) => { if (chips) chips.sync(p.list.length ? i : null); },
+    onStep: (i, p) => { if (lead) lead.sync(p.list.length ? i : null); },
     onFinish: () => haptic.light(),
   });
 }
@@ -248,12 +335,17 @@ const CSS = `
 .lrn-alg-demo{display:flex;flex-direction:column;gap:10px;scroll-margin-bottom:calc(var(--tabbar-h) + var(--safe-bottom) + 12px);scroll-margin-top:calc(var(--topbar-h) + var(--safe-top) + 8px)}
 .lrn-alg-demo .player{padding-top:4px}
 .lrn-alg-demo-note{margin:0;text-align:center;font-size:14px;color:var(--hint)}
+.lrn-view{align-self:center;min-height:44px;padding:0 14px;font-size:15px;margin-top:-4px}
+.lrn-view svg{width:18px;height:18px}
+.lrn-demo-plan{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px 12px;min-height:46px}
+.lrn-demo-rep{font-size:14px;padding:6px 12px}
+.lrn-demo-after{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:15px;color:var(--hint)}
+.lrn-demo-after .lrn-formula{display:inline-flex}
 .lrn-skel .cube-stage{display:grid;place-items:center}
 .lrn-skel-cube{width:62%;height:62%;border-radius:22%;transform:rotate(45deg) scaleY(.8);
   background:color-mix(in srgb,var(--hint) 16%,transparent)}
 .lrn-skel-strip{height:48px}
 .lrn-skel-ctrl{height:60px}
-.lrn-fig .c3d.c3d-orbit,.lrn-pan .c3d.c3d-orbit{touch-action:pan-y}
 
 /* ---------- список уроков ---------- */
 .lsl-hero{display:flex;flex-direction:column;gap:12px}
@@ -302,8 +394,6 @@ const CSS = `
 .lsn-fig{display:flex;flex-direction:column;gap:12px;margin:0}
 .lsn-cap{margin:0;font-size:15px;line-height:1.5}
 .lsn-fig-hint{margin:0;text-align:center;font-size:13px;color:var(--hint)}
-.lsn-view{align-self:center;min-height:44px;padding:0 14px;font-size:15px;margin-top:-4px}
-.lsn-view svg{width:18px;height:18px}
 .lsn-fig-err{margin:0;font-size:15px;color:var(--hint)}
 .lsn-quiz{display:flex;flex-direction:column;gap:12px}
 .lsn-q{margin:0;font-size:17px;font-weight:650;line-height:1.4}
@@ -399,15 +489,30 @@ const CSS = `
 .algs-sheet-head .icon-btn{margin:-6px -8px 0 0}
 .algs-sheet .cube-stage{max-width:min(300px,28vh)}
 .algs-sheet-note{margin:0;font-size:15px;line-height:1.5}
-/* Невысокий экран: лист с демонстрацией помещается целиком, вместе с «Готово». */
+.algs-sheet .lrn-demo-plan{min-height:0;justify-content:flex-start;margin-left:6px}
+.algs-sheet-foot{display:flex;align-items:center;gap:8px}
+.algs-sheet-foot .btn-secondary{flex:1 1 auto;width:auto;min-width:0}
+.algs-sheet-foot .lrn-view{flex:0 0 auto;margin:0;padding:0 10px}
+/* Невысокий экран: лист с демонстрацией помещается целиком, вместе с «Готово». У формул с
+   повтором или ходом после них («Повтор 1 из 2», «Затем U») кубик чуть меньше. */
+@media (max-height:700px){
+  .algs-sheet.has-plan .cube-stage{max-width:min(300px,24vh)}
+}
+/* Фишки в листе — не кнопки; на узком экране чуть меньше, чтобы «Затем U» встало рядом. */
+@media (max-width:359px){
+  .algs-sheet .lrn-formula .move{min-width:40px;height:40px;font-size:18px;border-radius:10px}
+}
 @media (max-height:620px){
   .algs-sheet{gap:8px}
   .algs-sheet .lrn-formula .move{min-width:40px;height:40px;font-size:18px;border-radius:10px}
   .algs-sheet .cube-stage{max-width:min(300px,26vh)}
+  .algs-sheet.has-plan .cube-stage{max-width:min(300px,22vh)}
 }
 
 @media (max-width:359px){
   .lsn-article .card{padding:14px 12px}
+  /* Общий зазор clamp(6px, 2.5vw, 10px) на 320 px — 8 px: в карточке урока с узкими полями
+     пять кнопок проигрывателя тогда не помещаются. */
   .lsn-article .player-controls{gap:6px}
   .lsn-hero-title{font-size:24px}
   .lrn-formula .move{min-width:44px;height:44px;font-size:18px}
@@ -428,13 +533,8 @@ const CSS = `
 }
 `;
 
-/**
- * Вставить стили экранов обучения один раз. Заодно — значок в своей кнопке «Назад» шапки
- * (в обычном браузере): в index.html она пустая и потому невидима.
- */
+/** Вставить стили экранов обучения один раз. */
 export function ensureStyle() {
-  const back = document.getElementById('topbar-back');
-  if (back && !back.firstElementChild) back.appendChild(icon('prev'));
   if (document.getElementById('scr-learn')) return;
   const st = document.createElement('style');
   st.id = 'scr-learn';

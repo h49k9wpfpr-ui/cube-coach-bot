@@ -6,6 +6,9 @@
 //   await page.open(url);
 //   await page.eval('window.__tg.backButton.visible');
 //   await page.eval('window.__tg.pressBack()');
+//
+// Облако: cloud — что уже лежит в CloudStorage ({ cc_progress: '…' }, как с другого устройства),
+// cloudDelayMs — через сколько приходят ответы на чтение (медленный Telegram).
 
 const LIGHT = {
   bg_color: '#ffffff', text_color: '#000000', hint_color: '#999999', link_color: '#2481cc',
@@ -23,15 +26,19 @@ const DARK = {
 };
 
 /** Исходный код подменного SDK. confirm — что отвечает showConfirm (true/false). */
-export function fakeTelegramScript({ colorScheme = 'light', firstName = 'Аня', platform = 'ios', version = '8.0', confirm = true } = {}) {
+export function fakeTelegramScript({
+  colorScheme = 'light', firstName = 'Аня', platform = 'ios', version = '8.0', confirm = true,
+  cloud = {}, cloudDelayMs = 0,
+} = {}) {
   const theme = colorScheme === 'dark' ? DARK : LIGHT;
+  const readDelay = Math.max(0, Number(cloudDelayMs) || 0);
   return `(() => {
   const theme = ${JSON.stringify(theme)};
   const calls = [];
   const log = (name, ...args) => calls.push([name, ...args]);
   const handlers = {};
   const back = { visible: false, cbs: new Set() };
-  const store = new Map();
+  const store = new Map(Object.entries(${JSON.stringify(cloud || {})}));
   const root = document.documentElement;
   for (const [k, v] of Object.entries(theme)) root.style.setProperty('--tg-theme-' + k.replace(/_/g, '-'), v);
   root.style.setProperty('--tg-viewport-height', window.innerHeight + 'px');
@@ -72,8 +79,8 @@ export function fakeTelegramScript({ colorScheme = 'light', firstName = 'Аня'
     },
     CloudStorage: {
       setItem: (k, v, cb) => { store.set(k, String(v)); log('cloud.set', k); setTimeout(() => cb && cb(null, true), 0); },
-      getItem: (k, cb) => setTimeout(() => cb && cb(null, store.has(k) ? store.get(k) : ''), 0),
-      getItems: (ks, cb) => setTimeout(() => cb && cb(null, Object.fromEntries(ks.map((k) => [k, store.has(k) ? store.get(k) : '']))), 0),
+      getItem: (k, cb) => setTimeout(() => cb && cb(null, store.has(k) ? store.get(k) : ''), ${readDelay}),
+      getItems: (ks, cb) => setTimeout(() => cb && cb(null, Object.fromEntries(ks.map((k) => [k, store.has(k) ? store.get(k) : '']))), ${readDelay}),
       getKeys: (cb) => setTimeout(() => cb && cb(null, [...store.keys()]), 0),
       removeItem: (k, cb) => { store.delete(k); setTimeout(() => cb && cb(null, true), 0); },
       removeItems: (ks, cb) => { ks.forEach((k) => store.delete(k)); setTimeout(() => cb && cb(null, true), 0); },

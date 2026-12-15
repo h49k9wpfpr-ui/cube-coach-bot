@@ -1,7 +1,7 @@
 // Общее для экранов тренировки (/practice/:stage, /play, /timer): стили, «водитель» кубика
 // с очередью ходов, лист с расшифровкой нотации, клавиши ходов на компьютере.
 
-import { h, sheet, plural } from '../core/ui.js';
+import { h, sheet, plural, hasOpenSheet } from '../core/ui.js';
 import { applyMove } from '../cube/model.js';
 import { NOTATION } from '../content/lessons.js';
 import { moveChip } from '../core/widgets.js';
@@ -99,12 +99,15 @@ export function keysBusy(e) {
   const t = e.target;
   if (t && (t.isContentEditable || /^(TEXTAREA|SELECT)$/.test(t.tagName)
     || (t.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|range)$/i.test(t.type || '')))) return true;
-  return Boolean(document.querySelector('.sheet-backdrop'));
+  return hasOpenSheet();
 }
 
 const PAD_MOVES = ['U', "U'", 'D', "D'", 'R', "R'", 'L', "L'", 'F', "F'", 'B', "B'", 'x', "x'", 'y', "y'", 'z', "z'"];
 
-/** Листы, открытые экраном: закрыть все при уходе с экрана. */
+/**
+ * Листы, открытые экраном: closeAll() закрывает их (переход на другой экран и так закрывает
+ * все листы — closeAllSheets в оболочке; «Назад» и Escape закрывают верхний лист сами).
+ */
 export function sheetRegistry() {
   const open = new Set();
   return {
@@ -148,8 +151,6 @@ export function notationContent(close) {
 
 const CSS = `
 /* ---------- общее для тренировки ---------- */
-/* Подсказка-тост не должна перехватывать нажатия на кнопки внизу экрана. */
-html:has(.trn-screen) .toast{pointer-events:none}
 .trn-screen{display:flex;flex-direction:column;gap:12px}
 .trn-cube.cube-stage{max-width:min(320px,40vh)}
 .trn-cube-tip{margin:-6px 0 0;text-align:center;font-size:13px;color:var(--hint)}
@@ -161,7 +162,6 @@ html:has(.trn-screen) .toast{pointer-events:none}
 .trn-empty .h2{color:var(--text)}
 .trn-btn{min-height:44px;padding:0 12px;font-size:15px;border-radius:12px;min-width:0}
 .trn-btn svg{width:18px;height:18px}
-.trn-pad button:disabled{opacity:.4;pointer-events:none}
 .trn-pad[aria-disabled="true"]{pointer-events:none}
 .trn-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .trn-actions .btn{min-width:0;padding:0 10px;white-space:normal;line-height:1.2;text-align:center}
@@ -184,7 +184,25 @@ html:has(.trn-screen) .toast{pointer-events:none}
 /* ---------- тренировка этапа ---------- */
 .prc-goal{display:flex;flex-direction:column;gap:6px}
 .prc-goal-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.prc-goal-name{margin:2px 0 0;font-size:19px;font-weight:800;line-height:1.25;letter-spacing:-.01em}
 .prc-goal-text{margin:0;font-size:16px;font-weight:600;line-height:1.35}
+/* Полоска «следующий ход» над панелью, пока открыты ходы подсказки. */
+.prc-next{display:flex;align-items:center;gap:8px;min-height:52px;padding:6px 10px;border-radius:14px;
+  background:var(--section);box-shadow:var(--shadow);min-width:0}
+.prc-next .move{flex:0 0 auto}
+.prc-next .prc-next-cur{min-width:54px;height:40px;font-size:20px;transform:none}
+.prc-next-rest{display:flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;overflow:hidden;color:var(--hint)}
+.prc-next-rest .move{min-width:34px;height:30px;padding:0 6px;font-size:14px}
+.prc-next-arrow,.prc-next-more{font-size:15px;font-weight:700;color:var(--hint)}
+.prc-next-info{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;flex:0 1 auto;min-width:0;
+  text-align:right;font-size:13px;line-height:1.25;color:var(--hint)}
+.prc-next-part{max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;color:var(--text)}
+.prc-next-count{font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (max-width:360px){
+  .prc-next{gap:6px;padding:6px 8px}
+  .prc-next-rest .move:nth-of-type(n+4){display:none}
+  .prc-next-part{max-width:92px}
+}
 .prc-reminder{margin:0;font-size:14px;color:var(--hint)}
 .prc-reminder .alg-text{font-size:15px;color:var(--text);white-space:nowrap}
 .prc-hint,.prc-success{display:flex;flex-direction:column;gap:10px}
@@ -210,8 +228,6 @@ html:has(.trn-screen) .toast{pointer-events:none}
 .ply-history-empty{color:var(--hint);font-size:14px;margin:0}
 .ply-scramble{font-size:14px;color:var(--hint);margin:0}
 .ply-scramble-moves{font-family:var(--mono);word-spacing:2px;color:var(--text)}
-/* Текущий ход-поворот (x, y, z): в общем стиле жёлтый фон перекрывает выделение. */
-.ply-history .move.current,.trn-chips .move.current{background:var(--accent);color:var(--accent-text)}
 .ply-solved{background:color-mix(in srgb,var(--success) 14%,var(--section))}
 
 /* ---------- таймер ---------- */

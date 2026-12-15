@@ -404,9 +404,16 @@ async function runViewport(page, vp) {
     if (!cube._root.classList.contains('c3d-hl')) errs.push('нет c3d-hl');
     for (let i = 0; i < 54; i++) if (cube._stickers[i].classList.contains('c3d-on') !== [0, 9, 18].includes(i)) errs.push('c3d-on ' + i);
     await window.__rc.sleep(300);
-    const dim = getComputedStyle(cube._stickers[4], '::after').opacity, lit = getComputedStyle(cube._stickers[0], '::after').opacity;
+    // Затемняются только цветные наклейки вне подсветки: белые и жёлтые не темнеют никогда.
+    const colored = [...cube._stickers].findIndex((st, i) => ![0, 9, 18].includes(i) && !['w', 'y'].includes(st.dataset.c));
+    const pale = [...cube._stickers].findIndex((st, i) => ![0, 9, 18].includes(i) && ['w', 'y'].includes(st.dataset.c));
+    const dim = getComputedStyle(cube._stickers[colored], '::after').opacity, lit = getComputedStyle(cube._stickers[0], '::after').opacity;
+    const paleDim = getComputedStyle(cube._stickers[pale], '::after').opacity;
     const ring = getComputedStyle(cube._stickers[0], '::before').content;
-    if (!(Number(dim) > 0.9 && Number(lit) < 0.1 && ring !== 'none')) errs.push('подсветка: dim=' + dim + ' lit=' + lit + ' ring=' + ring);
+    if (!(Number(dim) > 0.9 && Number(lit) < 0.1 && ring !== 'none')) errs.push('подсветка: dim=' + dim + ' (наклейка ' + colored + ') lit=' + lit + ' ring=' + ring);
+    if (!(Number(paleDim) < 0.1)) errs.push('подсветка: белая/жёлтая наклейка ' + pale + ' затемнена (' + paleDim + ')');
+    // Белый центр U (4) не темнеет.
+    if (!(Number(getComputedStyle(cube._stickers[4], '::after').opacity) < 0.1)) errs.push('подсветка: белый центр затемнён');
     cube.clearHighlight();
     if (cube._root.classList.contains('c3d-hl') || cube._root.querySelector('.c3d-on')) errs.push('clearHighlight');
     cube.setLabels(true);

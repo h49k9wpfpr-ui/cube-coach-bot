@@ -5,9 +5,9 @@
 
 import { h, icon, sheet } from '../core/ui.js';
 import { haptic } from '../core/telegram.js';
-import { saveCube, getSettings } from '../core/storage.js';
+import { saveCube, getSettings, get, set, remove } from '../core/storage.js';
 import { COLOR_INFO } from '../cube/colors.js';
-import { FACES, COLORS, CENTERS, SOLVED, isSolved, isWellFormed } from '../cube/model.js';
+import { FACES, COLORS, CENTERS, SOLVED, isSolved, isWellFormed, applyMoves } from '../cube/model.js';
 import { validateState, colorCounts } from '../cube/validate.js';
 
 /** Символ «цвет не задан» внутри состояния (не цвет: validate и CubeNet рисуют его серым). */
@@ -182,9 +182,58 @@ export function suggestFaceFix(state, err) {
   const ordered = [...FACE_TRANSFORMS.filter((t) => t.kind === want), ...FACE_TRANSFORMS.filter((t) => t.kind !== want)];
   for (const t of ordered) {
     const fixed = transformFace(state, face, t);
-    if (fixed !== state && validateState(fixed).ok) return { face, kind: t.kind, state: fixed };
+    if (fixed !== state && validateState(fixed).ok) return { face, kind: t.kind, state: fixed, perm: t.perm };
   }
   return null;
+}
+
+const IDENTITY = Object.freeze({ kind: 'same', perm: [0, 1, 2, 3, 4, 5, 6, 7, 8] });
+
+function placeBlock(state, face, fromState, fromFace, transform) {
+  const base = faceBase(face);
+  const src = faceBase(fromFace);
+  let grid = '';
+  for (let k = 0; k < 9; k++) grid += fromState[src + transform.perm[k]];
+  return state.slice(0, base) + grid + state.slice(base + 9);
+}
+
+/**
+ * Сканер: две грани сняты повёрнутыми (или зеркально) либо перепутаны местами, а цвета
+ * распознаны верно — тогда кубик не сходится из-за ориентации граней, а не из-за света.
+ * Ищем пару граней и их повороты/отражения (swap — ещё и поменяв их местами), при которых
+ * кубик сходится. Ответ один → { faces: [A, B], swap, kinds: [kindA, kindB], moves: [{face, from, perm}], state },
+ * иначе null (нет ответа или ответов несколько — пусть решит человек).
+ * Порядок поиска: сначала без обмена граней; обмен — только если swap = true.
+ */
+export function suggestFacePairFix(state, { swap = false } = {}) {
+  if (!isWellFormed(state) || validateState(state).ok) return null;
+  const found = new Map();
+  const consider = (a, b, ta, tb, swapped) => {
+    let next = placeBlock(state, a, state, swapped ? b : a, ta);
+    next = placeBlock(next, b, state, swapped ? a : b, tb);
+    if (next === state || found.has(next) || !validateState(next).ok) return;
+    found.set(next, {
+      faces: [a, b], swap: swapped, kinds: [ta.kind, tb.kind],
+      moves: [{ face: a, from: swapped ? b : a, perm: ta.perm }, { face: b, from: swapped ? a : b, perm: tb.perm }],
+      state: next,
+    });
+  };
+  for (let x = 0; x < 6; x++) {
+    for (let y = x + 1; y < 6; y++) {
+      const a = FACES[x];
+      const b = FACES[y];
+      for (const ta of FACE_TRANSFORMS) for (const tb of FACE_TRANSFORMS) consider(a, b, ta, tb, false);
+    }
+  }
+  if (found.size === 0 && swap) {
+    const all = [IDENTITY, ...FACE_TRANSFORMS];
+    for (let x = 0; x < 6; x++) {
+      for (let y = x + 1; y < 6; y++) {
+        for (const ta of all) for (const tb of all) consider(FACES[x], FACES[y], ta, tb, true);
+      }
+    }
+  }
+  return found.size === 1 ? [...found.values()][0] : null;
 }
 
 /**
@@ -206,6 +255,41 @@ export function suggestStickerFix(state) {
     found = { i, from: over[0], to: under[0] };
   }
   return found;
+}
+
+/**
+ * Сканер: распознавание держит «по 9 каждого цвета», и одна неверно увиденная клетка может
+ * сдвинуть цвет другой (из двух похожих жёлтых одна стала оранжевой). nearest — цвета клеток
+ * «как видно на снимке» (classifyStickers().nearest). Если кубик не сходится, а вернуть
+ * увиденный цвет одной клетке (и, если нужно, перекрасить ещё одну — единственную, при которой
+ * кубик сходится) достаточно, → { state, cells: [{i, from, to}] }, иначе null.
+ * locked — клетки, которые человек уже поправил сам (их не трогаем).
+ */
+export function suggestRecognitionFix(state, nearest, locked = null) {
+  if (typeof state !== 'string' || !Array.isArray(nearest) || nearest.length !== 54) return null;
+  if (validateState(state).ok) return null;
+  const isLocked = (i) => Boolean(locked && locked.has(i));
+  let best = null;
+  for (let i = 0; i < 54; i++) {
+    const want = nearest[i];
+    if (i % 9 === 4 || isLocked(i) || !isColor(want) || want === state[i]) continue;
+    const one = setSticker(state, i, want);
+    const first = { i, from: state[i], to: want };
+    if (validateState(one).ok) {
+      if (best && best.cells.length === 1) return null; // два разных ответа — не угадываем
+      best = { state: one, cells: [first] };
+      continue;
+    }
+    const second = suggestStickerFix(one);
+    if (!second || second.i === i || isLocked(second.i)) continue;
+    const fixed = setSticker(one, second.i, second.to);
+    if (best) {
+      if (best.state === fixed || best.cells.length === 1) continue;
+      return null; // несколько равных вариантов — пусть человек решит сам
+    }
+    best = { state: fixed, cells: [first, second] };
+  }
+  return best;
 }
 
 /**
@@ -295,9 +379,6 @@ export const centerName = (c) => `${COLOR_INFO[c].m} центр`;
 /* ───────────────────────── Стили ───────────────────────── */
 
 const COMMON_CSS = `
-/* Пока открыт экран ввода, всплывающая подсказка не перехватывает касания (она бывает над
-   палитрой, кнопками и листами) и не сжимается в узкий столбик. */
-body:has(.ic-screen) .toast{pointer-events:none;width:max-content}
 .ic-chips{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
 .ic-chip{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:60px;min-width:0;
   padding:6px 1px 5px;border:0;border-radius:12px;background:var(--section);color:var(--text);box-shadow:var(--shadow);
@@ -309,6 +390,7 @@ body:has(.ic-screen) .toast{pointer-events:none;width:max-content}
 .ic-chip-mark{position:absolute;top:-4px;right:-4px;width:16px;height:16px;border-radius:50%;display:grid;place-items:center;
   background:var(--success);color:#fff;font-size:10px;font-weight:900;box-shadow:0 0 0 2px var(--section)}
 .ic-chip-mark.warn{background:var(--danger)}
+.ic-chip-mark.check{background:var(--warning);color:#15171a}
 .ic-mini{position:relative;display:grid;grid-template-columns:repeat(3,1fr);gap:1.5px;width:30px;height:30px;padding:2px;
   border-radius:7px;background:var(--c3d-body)}
 .ic-mini i{border-radius:2px;background:${UNKNOWN_HEX}}
@@ -323,7 +405,7 @@ body:has(.ic-screen) .toast{pointer-events:none;width:max-content}
 .ic-cchip{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:2px 10px 2px 4px;border-radius:999px;
   background:var(--bg2);font-weight:650;font-size:14px;white-space:nowrap}
 .ic-cchip .ic-dot{width:20px;height:20px;border-radius:6px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.2)}
-.card .ic-cchip,.sheet .ic-cchip{background:var(--bg2)}
+.card .ic-cchip,.sheet-box .ic-cchip{background:var(--bg2)}
 
 .ic-face{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:6px;width:min(100%,300px);
   margin:0 auto;border-radius:18px;background:var(--c3d-body);touch-action:manipulation}
@@ -341,12 +423,18 @@ body:has(.ic-screen) .toast{pointer-events:none;width:max-content}
 .ic-cell.center::before{content:"";position:absolute;left:50%;top:50%;width:20%;height:20%;margin:-10% 0 0 -10%;border-radius:50%;
   background:rgba(0,0,0,.28);box-shadow:0 0 0 2px rgba(255,255,255,.4);pointer-events:none}
 .labels-on .ic-cell.center::before{left:auto;top:8%;right:8%;margin:0;width:14%;height:14%}
-.ic-cell.sel{box-shadow:0 0 0 3px var(--c3d-body),0 0 0 6px var(--accent);z-index:2}
-.ic-cell.doubt::after{content:"";position:absolute;inset:5px;border-radius:8px;border:2.5px dashed rgba(0,0,0,.55);pointer-events:none}
-.ic-cell.doubt.dark::after{border-color:rgba(255,255,255,.8)}
+/* Выбранная клетка — толстое кольцо акцента снаружи; ошибка — красное кольцо (снаружи, а у выбранной —
+   внутри клетки, чтобы оба были видны); сомнение — пунктир внутри (свой элемент, не мешает кольцам). */
+.ic-cell.sel{box-shadow:0 0 0 3px var(--c3d-body),0 0 0 7px var(--accent);z-index:3}
+.ic-cell .ic-mark{display:none;position:absolute;inset:5px;border-radius:8px;border:2.5px dashed rgba(0,0,0,.55);pointer-events:none}
+.ic-cell.doubt .ic-mark{display:block}
+.ic-cell.doubt.dark .ic-mark{border-color:rgba(255,255,255,.85)}
 .ic-cell.err{z-index:1}
+.ic-cell.err.sel{z-index:3}
 .ic-cell.err::after{content:"";position:absolute;inset:-2px;border-radius:14px;pointer-events:none;
   box-shadow:0 0 0 2px #fff,0 0 0 5px var(--danger);animation:ic-pulse .9s ease-in-out infinite alternate}
+.ic-cell.err.sel::after{inset:0;border-radius:12px;box-shadow:inset 0 0 0 2px #fff,inset 0 0 0 5px var(--danger)}
+.ic-cell.err.sel .ic-mark{inset:8px;border-radius:6px}
 @keyframes ic-pulse{from{opacity:.55}to{opacity:1}}
 .ic-face.ic-in{animation:ic-face-in .32s cubic-bezier(.2,.8,.2,1)}
 @keyframes ic-face-in{from{opacity:.2;transform:translateX(28px)}to{opacity:1;transform:none}}
@@ -545,7 +633,9 @@ export function holdHint(step, { sequential = false, toward = 'К себе', sho
   return h('div', { class: 'ic-hold' },
     h('div', { class: 'ic-hold-pic' }, holdDiagram({ front: s.front, top: s.top, right: s.right })),
     h('div', { class: 'ic-hold-lines' },
-      h('div', { class: 'ic-hold-row' }, h('span', {}, `${toward} —`), colorChip(s.front, centerName(s.front))),
+      h('div', { class: 'ic-hold-row' }, h('span', {}, `${toward} —`),
+        // «центр» можно спрятать на низком экране (класс .ic-c-word) — цвет остаётся.
+        h('span', { class: 'ic-cchip' }, dot(s.front), h('span', {}, COLOR_INFO[s.front].m, h('span', { class: 'ic-c-word' }, ' центр')))),
       h('div', { class: 'ic-hold-row' }, h('span', {}, 'Сверху —'), colorChip(s.top)),
       showHow ? h('div', { class: 'ic-hold-how' }, sequential ? s.how : s.fromStart) : null));
 }
@@ -564,37 +654,24 @@ export function holdTable() {
 
 /* ───────────────────────── Листы ───────────────────────── */
 
-/** Сколько миллисекунд после открытия лист не принимает касания (защита от двойного тапа). */
-export const SHEET_GUARD_MS = 350;
-
 /**
- * Учёт открытых листов экрана: при уходе с экрана все закрываются.
- * Первые SHEET_GUARD_MS лист не принимает касаний: второе касание двойного тапа по кнопке,
- * которая открыла лист, не должно ни закрыть его (по фону), ни нажать кнопку в нём.
+ * Листы экрана ввода — ui.sheet() с защитой от двойного тапа: первые SHEET_GUARD_MS (ui.js)
+ * лист не принимает касаний совсем — второе касание по кнопке, которая открыла лист, не
+ * должно ни закрыть его, ни нажать кнопку в нём. closeAll() закрывает листы этого экрана
+ * (переход на другой экран и так закрывает все листы — closeAllSheets в оболочке).
  */
 export function createSheets() {
   const open = new Set();
   return {
     open(content, opts = {}) {
-      // Подсказка от прошлого действия не должна висеть поверх кнопок листа.
-      document.querySelectorAll('.toast').forEach((t) => t.remove());
       const handle = sheet(content, {
         ...opts,
+        guardContent: true,
         onClose: () => {
           open.delete(handle);
           if (opts.onClose) opts.onClose();
         },
       });
-      const backdrop = handle.el && handle.el.parentElement;
-      if (backdrop) {
-        const openedAt = performance.now();
-        backdrop.addEventListener('click', (e) => {
-          if (performance.now() - openedAt < SHEET_GUARD_MS) {
-            e.stopPropagation();
-            e.preventDefault();
-          }
-        }, true);
-      }
       open.add(handle);
       return handle;
     },
@@ -653,10 +730,9 @@ export function finishCube(ctx, sheets, state, source, { onScramble = null, onCh
     gone = true;
     haptic.select();
     if (onChosen) onChosen(mode);
-    // Лист закроется при уходе с экрана (очистка экрана): до этого он ловит второе касание
-    // двойного тапа, а не пропускает его к кнопкам экрана под ним.
+    // Лист закроет переход (closeAllSheets в оболочке); уходящий лист ещё ловит второе касание
+    // двойного тапа, а старый экран, пока грузится помощник, неактивен (inert).
     ctx.navigate('/solve', { query: { mode } });
-    setTimeout(() => sheets.closeAll(), 1000);
   };
   return sheets.open(() => h('div', { class: 'stack' },
     h('h2', { class: 'ic-sheet-title' }, source === 'saved' ? 'Соберём этот кубик' : 'Кубик готов! 🎉'),
@@ -755,7 +831,7 @@ export function createFaceGrid({ onTap, small = false, label = 'Грань' } = 
     const b = h('button', {
       class: 'ic-cell', type: 'button', 'data-k': String(k),
       onclick: () => { if (onTap) onTap(k); },
-    }, letter);
+    }, letter, h('span', { class: 'ic-mark', 'aria-hidden': 'true' }));
     cells.push({ b, letter });
     el.appendChild(b);
   }
@@ -801,7 +877,8 @@ export function createFaceGrid({ onTap, small = false, label = 'Грань' } = 
  * Ряд из 6 чипов граней в порядке таблицы: миниатюра (цвет центра и текущие наклейки)
  * и короткое название (по месту: «Перед», «Справа» … или номер шага).
  *   const chips = createFaceChips({ onSelect: (stepIndex) => …, labels: 'place' | 'number' });
- *   chips.update(state, current, { marks: { [stepIndex]: 'done' | 'warn' } });
+ *   chips.update(state, current, { marks: { [stepIndex]: 'done' | 'warn' | 'check' } });
+ * 'warn' — «!» (ошибка), 'check' — «?» (есть сомнительные клетки), 'done' — «✓».
  */
 export function createFaceChips({ onSelect, labels = 'place', label = 'Грани' } = {}) {
   const el = h('div', { class: 'ic-chips', role: 'group', 'aria-label': label });
@@ -824,7 +901,8 @@ export function createFaceChips({ onSelect, labels = 'place', label = 'Гран�
         btn.replaceChildren(...[
           miniFace(colors || []),
           h('span', { class: 'ic-chip-label' }, labels === 'number' ? String(k + 1) : s.place),
-          mark ? h('span', { class: `ic-chip-mark${mark === 'warn' ? ' warn' : ''}`, 'aria-hidden': 'true' }, mark === 'warn' ? '!' : '✓') : null,
+          mark ? h('span', { class: `ic-chip-mark${mark === 'done' ? '' : ` ${mark}`}`, 'aria-hidden': 'true' },
+            mark === 'warn' ? '!' : mark === 'check' ? '?' : '✓') : null,
         ].filter(Boolean));
         btn.setAttribute('aria-current', String(k === current));
         const known = colors ? colors.filter((c) => isColor(c)).length : 0;
@@ -832,6 +910,7 @@ export function createFaceChips({ onSelect, labels = 'place', label = 'Гран�
         if (labels !== 'number') text += `, ${s.place.toLowerCase()}`;
         if (mark === 'done') text += ', готово';
         else if (mark === 'warn') text += ', есть ошибка';
+        else if (mark === 'check') text += ', проверьте отмеченные клетки';
         else if (!faceColors) text += `, закрашено ${known} из 9`;
         btn.setAttribute('aria-label', text);
       });
@@ -890,5 +969,120 @@ export const colorTitle = (c) => {
 
 /** Включены ли буквы на наклейках (настройка). */
 export const labelsOn = () => Boolean(getSettings().labels);
+
+/** Прокрутка с учётом «уменьшить движение»: без плавности, если человек её отключил. */
+export function scrollBehavior() {
+  try {
+    return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+  } catch {
+    return 'smooth';
+  }
+}
+
+/* ───────────────────────── Черновик сканера ───────────────────────── */
+
+export const SCAN_DRAFT_KEY = 'scanDraft';
+export const SCAN_DRAFT_TTL = 60 * 60 * 1000;
+
+const isRgb = (c) => Array.isArray(c) && c.length === 3 && c.every((x) => Number.isFinite(x));
+const isIndex = (i) => Number.isInteger(i) && i >= 0 && i < 54;
+
+/** Черновик сканера в надёжной форме или null (испорчен, устарел). */
+export function cleanScanDraft(d, now = Date.now()) {
+  if (!d || typeof d !== 'object' || !Number.isFinite(d.at) || now - d.at > SCAN_DRAFT_TTL || now - d.at < -60000) return null;
+  const six = (a) => Array.isArray(a) && a.length === 6;
+  if (!six(d.samples) || !d.samples.every((f) => f === null || (Array.isArray(f) && f.length === 9 && f.every(isRgb)))) return null;
+  if (!d.samples.some(Boolean)) return null;
+  const thumbs = six(d.thumbs) ? d.thumbs.map((t) => (Array.isArray(t) && t.length === 9 ? t.map((c) => (isColor(c) ? c : UNKNOWN)) : null)) : Array(6).fill(null);
+  const sources = six(d.sources) ? d.sources.map((x) => (x === 'camera' || x === 'photo' ? x : null)) : Array(6).fill(null);
+  let review = null;
+  const r = d.review;
+  if (r && typeof r === 'object' && isWellFormed(r.state) && d.samples.every(Boolean)) {
+    const colors54 = (a) => (Array.isArray(a) && a.length === 54 && a.every((c) => isColor(c)) ? a.slice() : null);
+    review = {
+      state: r.state,
+      low: Array.isArray(r.low) ? r.low.filter(isIndex) : [],
+      overrides: Array.isArray(r.overrides) ? r.overrides.filter((x) => Array.isArray(x) && isIndex(x[0]) && isColor(x[1])) : [],
+      nearest: colors54(r.nearest),
+      alternative: colors54(r.alternative),
+    };
+  }
+  return {
+    at: d.at,
+    samples: d.samples.map((f) => (f ? f.map((c) => c.slice()) : null)),
+    thumbs, sources, review,
+    rect: d.rect && ['x', 'y', 'size'].every((k) => Number.isFinite(d.rect[k])) ? { x: d.rect.x, y: d.rect.y, size: d.rect.size } : null,
+  };
+}
+
+/**
+ * Снятые грани переживают закрытие приложения (Telegram может пересоздать окно, пока человек
+ * фотографирует): копия в памяти сессии и в localStorage ('scanDraft', живёт час).
+ */
+export function loadScanDraft(session) {
+  const d = cleanScanDraft((session && session.scanDraft) || get(SCAN_DRAFT_KEY, null));
+  if (session) {
+    if (d) session.scanDraft = d;
+    else delete session.scanDraft;
+  }
+  return d;
+}
+
+export function saveScanDraft(session, d) {
+  if (session) session.scanDraft = d;
+  set(SCAN_DRAFT_KEY, d);
+}
+
+export function clearScanDraft(session) {
+  if (session) delete session.scanDraft;
+  remove(SCAN_DRAFT_KEY);
+}
+
+/* ───────────────────────── Начатая сборка ───────────────────────── */
+
+// 24 положения кубика в руках: какой центр сверху (6) × какой к себе (4).
+const HOLDS = ['', 'x', 'x2', "x'", 'z', "z'"].flatMap((a) => ['', 'y', 'y2', "y'"].map((b) => `${a} ${b}`.trim()));
+
+/**
+ * Тот же кубик, но повёрнутый целиком так, чтобы центры стояли как в like (обычно белый
+ * сверху, зелёный к себе — как кубик держат при вводе). null — так повернуть нельзя.
+ */
+export function holdLike(state, like) {
+  if (!isWellFormed(state) || !isWellFormed(like)) return null;
+  const same = (s) => FACES.every((f) => s[CENTERS[f]] === like[CENTERS[f]]);
+  for (const rot of HOLDS) {
+    const s = rot ? applyMoves(state, rot) : state;
+    if (same(s)) return s;
+  }
+  return null;
+}
+
+/**
+ * Незаконченная сборка с помощником ('solveSession', пишет solve.js) → { mode, index, total,
+ * state — кубик на входе, now — каким кубик должен быть сейчас (в положении ввода), moved —
+ * сделан ли хоть один ход, updatedAt } или null.
+ */
+export function unfinishedSolve(raw = get('solveSession', null)) {
+  const s = raw;
+  if (!s || typeof s !== 'object' || s.finished === true || !isWellFormed(s.state)) return null;
+  const total = Number.isFinite(s.total) && s.total > 0 ? Math.round(s.total) : null;
+  const index = Number.isFinite(s.index) ? Math.max(0, Math.round(s.index)) : null;
+  if (total !== null && index !== null && index >= total) return null;
+  const moved = index !== null ? index > 0 : (Number(s.stepIndex) || 0) > 0 || (Number(s.moveIndex) || 0) > 0;
+  // Где кубик сейчас, неизвестно (старая запись без current) — now: null: продолжить можно,
+  // а начать с текущего положения — нет.
+  const known = typeof s.current === 'string' || !moved;
+  const now = known ? holdLike(typeof s.current === 'string' ? s.current : s.state, s.state) : null;
+  if (known && (!now || isSolved(now))) return null;
+  return {
+    mode: s.mode === 'fast' ? 'fast' : 'learn',
+    index: index !== null ? index : (moved ? null : 0),
+    total,
+    state: s.state,
+    now,
+    moved,
+    updatedAt: Number.isFinite(s.updatedAt) ? s.updatedAt : 0,
+  };
+}
 
 export { SOLVED, CENTERS, FACES, COLORS, COLOR_INFO };

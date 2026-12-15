@@ -6,12 +6,12 @@ import { haptic } from '../core/telegram.js';
 import { onChange } from '../core/storage.js';
 import { LESSONS } from '../content/lessons.js';
 import {
-  ensureStyle, headButton, lessonGroup, stepNumber, GROUPS, formatMinutes, doneLessonIds, guardedNavigate,
+  ensureStyle, headButton, lessonGroup, stageNumber, GROUPS, formatMinutes, doneLessonIds, guardedNavigate,
 } from './_learn-shared.js';
 
 function lessonRow(lesson, { done, next, onOpen }) {
-  const step = stepNumber(lesson);
-  const meta = [step ? `Шаг ${step}` : null, formatMinutes(lesson.minutes)].filter(Boolean).join(' · ');
+  const stage = stageNumber(lesson);
+  const meta = [stage ? `Этап ${stage}` : null, formatMinutes(lesson.minutes)].filter(Boolean).join(' · ');
   const end = done
     ? h('span', { class: 'lsl-check', title: 'Урок пройден' }, icon('check'), h('span', { class: 'visually-hidden' }, 'Пройден'))
     : h('span', { class: 'lsl-chev' }, icon('next', 18));

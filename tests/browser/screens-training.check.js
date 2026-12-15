@@ -161,19 +161,12 @@ async function pressPad(page, moves) {
 async function press(page, sel) {
   if (TRACE) console.log(`  [${((Date.now() - t0) / 1000).toFixed(1)}] press ${sel}`);
   for (let attempt = 0; attempt < 4; attempt++) {
-    const r = await page.eval(`(() => {
-      const el = document.querySelector(${JSON.stringify(sel)});
-      if (!el) return { err: 'нет' };
-      el.scrollIntoView({ block: 'center', behavior: 'instant' });
-      const b = el.getBoundingClientRect();
-      if (!b.width || !b.height) return { err: 'не виден' };
-      const x = b.left + b.width / 2;
-      const y = b.top + b.height / 2;
-      const hit = document.elementFromPoint(x, y);
-      const ok = hit && (hit === el || el.contains(hit));
-      return { x, y, ok, hit: hit ? (hit.className && typeof hit.className === 'string' ? hit.className : hit.tagName) : null };
-    })()`);
-    if (r.err) throw new Error(`Кнопка ${sel}: ${r.err}`);
+    // Координаты — когда кнопка перестала двигаться (экран мог начать плавную прокрутку:
+    // снятые сразу координаты к нажатию указывали бы на соседнюю кнопку).
+    const p = await page.steadyPoint(sel);
+    if (!p) throw new Error(`Кнопка ${sel}: нет`);
+    if (!p.w || !p.h) throw new Error(`Кнопка ${sel}: не виден`);
+    const r = { x: p.x, y: p.y, ok: p.hit, hit: p.over };
     if (r.ok) {
       for (const type of ['mousePressed', 'mouseReleased']) {
         await page.send('Input.dispatchMouseEvent', { type, x: r.x, y: r.y, button: 'left', clickCount: 1 });
@@ -200,8 +193,11 @@ async function center(page, sel) {
     e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
 }
 const trace = (m) => { if (TRACE) console.log(`  [${((Date.now() - t0) / 1000).toFixed(1)}] ${m}`); };
+// Как человек: касаемся, когда закрытый лист уже ушёл (уходя, он ещё ловит касания).
+const sheetGone = (page) => page.waitFor("!document.querySelector('.sheet-closing')", 1000).catch(() => {});
 async function touchDown(page, sel) {
   trace('touchDown ' + sel);
+  await sheetGone(page);
   const c = await center(page, sel);
   if (!c) throw new Error('нет элемента ' + sel);
   await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: c.x, y: c.y }] });
@@ -219,6 +215,7 @@ async function touchTap(page, sel) {
 }
 async function touchAt(page, x, y) {
   trace(`touchAt ${x},${y}`);
+  await sheetGone(page);
   await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
   await sleep(30);
   await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
@@ -446,25 +443,46 @@ async function practiceChecks(page) {
     'после показа шага — «Шаг показан 👍» и цель следующего (ходы — по кнопке)');
   check(await text(page, '[data-role="count"]') === `Ходов: ${stepMoves.filter((m) => !/^[xyz]/.test(m)).length}`, 'ходы показа учтены в счётчике');
 
-  // «Показать решение» → «Получилось!»
+  // «Показать решение» → этап выполнен по показу: в тренировки не засчитывается.
   const progress0 = (await ls(page, 'progress'))?.practice?.corners || 0;
-  const notify0 = await tg(page, 'window.__tg.calls.filter((c) => c[0] === "haptic.notify" && c[1] === "success").length');
+  const notifyOk = () => tg(page, 'window.__tg.calls.filter((c) => c[0] === "haptic.notify" && c[1] === "success").length');
+  const notify0 = await notifyOk();
   await press(page, '[data-act="solution"]');
   check(await exists(page, '[data-state="playing"]'), '«Показать решение»: проигрывание');
   await page.waitFor('document.querySelector("[data-state=success]")', 40000);
-  check((await text(page, '[data-state="success"]')).includes('Получилось! 🎉'), 'баннер «Получилось! 🎉»');
+  check(await page.eval('document.querySelector("[data-state=success]").dataset.how') === 'shown'
+    && (await text(page, '[data-state="success"]')).includes('по показу'), 'после «Показать решение» — «выполнен по показу»');
   check(stageDone(await stateOf(page), 'corners'), 'после решения этап «Белые углы» выполнен на кубике');
-  check(await tg(page, 'window.__tg.calls.filter((c) => c[0] === "haptic.notify" && c[1] === "success").length') > notify0, 'вибрация «успех»');
-  check(((await ls(page, 'progress'))?.practice?.corners || 0) === progress0 + 1, 'countPractice: тренировка засчитана');
+  check(((await ls(page, 'progress'))?.practice?.corners || 0) === progress0, 'показанное решение в тренировки не засчитано');
   check(await exists(page, '[data-act="again"]') && await exists(page, '[data-act="next"]') && await exists(page, '[data-act="lesson-success"]'), 'кнопки «Ещё задачу», «Следующий этап», «Урок по этапу»');
   check(await page.eval('document.querySelector("[data-act=lesson]").hidden'), 'после успеха нижняя кнопка урока спрятана (урок есть в карточке)');
   await smallTargets(page, 'тренировка: успех');
+
+  // Та же задача «Сначала» и руками по подсказкам → «Получилось! 🎉», засчитано.
+  const byHand = async () => {
+    for (let guard = 0; guard < 40 && !(await exists(page, '[data-state="success"]')); guard++) {
+      if (await exists(page, '[data-role="hint-moves"]')) {
+        const left = await page.eval('[...document.querySelectorAll("[data-role=hint-moves] .move:not(.done)")].map((e) => e.textContent)');
+        const half = await exists(page, '[data-role="half"]');
+        await pressPad(page, padPresses(left).slice(half ? 1 : 0));
+        await page.waitFor('!document.querySelector(".screen .c3d-busy")', 15000).catch(() => {});
+        await sleep(150);
+      } else if (await exists(page, '[data-act="hint-moves"]')) await press(page, '[data-act="hint-moves"]');
+      else if (await exists(page, '[data-act="hint"]')) await press(page, '[data-act="hint"]');
+      else await sleep(200);
+    }
+    await page.waitFor('document.querySelector("[data-state=success]")', 15000).catch(() => {});
+  };
+  await press(page, '[data-act="reset"]');
+  await byHand();
+  check((await text(page, '[data-state="success"]') || '').includes('Получилось! 🎉'), 'руками по подсказкам — баннер «Получилось! 🎉»');
+  check(await notifyOk() > notify0, 'вибрация «успех»');
+  check(((await ls(page, 'progress'))?.practice?.corners || 0) === progress0 + 1, 'countPractice: тренировка засчитана');
   await shot(page, 'practice-success-390', true);
 
-  // Тот же этап «Сначала» + решение — второй раз не засчитывается
+  // Тот же этап «Сначала» и снова руками — второй раз не засчитывается
   await press(page, '[data-act="reset"]');
-  await press(page, '[data-act="solution"]');
-  await page.waitFor('document.querySelector("[data-state=success]")', 40000);
+  await byHand();
   check(((await ls(page, 'progress'))?.practice?.corners || 0) === progress0 + 1, 'одна задача засчитывается один раз');
   // Новая задача — засчитывается снова
   await press(page, '[data-act="again"]');

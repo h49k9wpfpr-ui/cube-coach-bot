@@ -24,6 +24,7 @@ const el = {
   factApp: $('fact-app'),
   error: $('status-error'),
   warning: $('status-warning'),
+  webWarning: $('status-webapp'),
   announce: $('status-announce'),
   btnStart: $('btn-start'),
   btnStop: $('btn-stop'),
@@ -55,6 +56,7 @@ let lastState = '';
 let formOpen = false;        // форма открыта при настроенном боте
 let urlDirty = false;        // пользователь менял адрес — не перетирать опросом
 let busy = false;
+let lastWebKind = '';        // 'ok' | 'bad' — открывается ли тренажёр по сохранённому адресу
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
 
@@ -169,14 +171,18 @@ function urlProblem(raw) {
   return null;
 }
 
+/** kind: 'error' (ошибка ввода), 'ok', 'warn' (сохранить можно, но есть беда), 'pending', null. */
 function setMsg(node, input, text, kind) {
   node.textContent = text || '';
   node.classList.toggle('is-error', kind === 'error');
   node.classList.toggle('is-ok', kind === 'ok');
+  node.classList.toggle('is-warn', kind === 'warn' && Boolean(text));
+  node.classList.toggle('is-pending', kind === 'pending');
   if (input) {
     if (kind === 'error') input.setAttribute('aria-invalid', 'true');
     else input.removeAttribute('aria-invalid');
     input.classList.toggle('is-valid', kind === 'ok');
+    input.classList.toggle('is-warn', kind === 'warn');
   }
 }
 
@@ -202,15 +208,99 @@ function checkTokenLive({ strict = false } = {}) {
   return false;
 }
 
-function checkUrlLive({ strict = false } = {}) {
+/**
+ * Адрес при вводе: ошибка формата — после ухода из поля (strict); правильный адрес —
+ * известный итог проверки или, если probe, проверка, открывается ли там тренажёр.
+ */
+function checkUrlLive({ strict = false, probe = false } = {}) {
+  const value = el.url.value.trim();
   const problem = urlProblem(el.url.value);
   if (!problem) {
-    setMsg(el.urlMsg, el.url, el.url.value.trim() ? 'Адрес подходит ✓' : '', el.url.value.trim() ? 'ok' : null);
+    const known = value ? knownCheck(value) : null;
+    if (known) showProbe(value, known);
+    else if (value && probe && !busy) probeUrl(value);
+    else if (probing !== value) setMsg(el.urlMsg, el.url, '', null);
+    updateSubmitLabel();
     return true;
   }
   if (strict) setMsg(el.urlMsg, el.url, problem, 'error');
   else setMsg(el.urlMsg, el.url, '', null);
+  updateSubmitLabel();
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Открывается ли тренажёр по адресу. Проверяет локальный сервер (GET с таймаутом 5 с):
+// Telegram примет любой https-адрес, и без проверки кнопка тренажёра могла бы вести на 404.
+// ---------------------------------------------------------------------------
+
+const probeCache = new Map();  // адрес → { check, at }
+let probeSeq = 0;              // устаревший ответ не перетирает свежий
+let probing = '';              // адрес, который проверяется сейчас
+let confirmUrl = '';           // адрес, про который владелец знает, что тренажёр там не открывается
+let suggestedUrl = '';         // адрес GitHub Pages, подставленный автоматически
+
+const SUGGESTED = 'Подставили адрес вашего GitHub Pages';
+const ADD_LATER = 'Можно очистить поле и добавить адрес позже.';
+
+/** Итог недавней проверки: удачный помним 5 минут, неудачный — 20 секунд (вдруг уже починили). */
+function knownCheck(url) {
+  const entry = probeCache.get(url);
+  if (!entry) return null;
+  const age = Date.now() - entry.at;
+  return age < (entry.check.ok ? 5 * 60 * 1000 : 20 * 1000) ? entry.check : null;
+}
+
+function rememberCheck(url, check) {
+  if (check) probeCache.set(url, { check, at: Date.now() });
+}
+
+function probeText(url, check) {
+  const suggested = url === suggestedUrl;
+  if (!check) {
+    return [suggested ? `${SUGGESTED}. Проверяю, открывается ли там тренажёр…`
+      : 'Проверяю, открывается ли тренажёр по этому адресу…', 'pending'];
+  }
+  if (check.ok) return [suggested ? `${SUGGESTED} — тренажёр там открывается ✓` : check.message, 'ok'];
+  return [suggested
+    ? `${SUGGESTED}, но тренажёр там пока не открывается: ${check.reason}. ${check.advice} ${ADD_LATER}`
+    : `${check.message} ${ADD_LATER}`, 'warn'];
+}
+
+function showProbe(url, check) {
+  const [text, kind] = probeText(url, check);
+  setMsg(el.urlMsg, el.url, text, kind);
+  // Владелец видит предупреждение — и кнопка честно говорит, что адрес сохранится всё равно.
+  if (check && !check.ok) confirmUrl = url;
+  else if (confirmUrl === url) confirmUrl = '';
+  updateSubmitLabel();
+}
+
+async function probeUrl(url) {
+  if (!url || probing === url) return;
+  const seq = ++probeSeq;
+  probing = url;
+  showProbe(url, null);
+  const r = await api('/api/webapp/check', { url });
+  if (probing === url) probing = '';
+  if (seq !== probeSeq || el.url.value.trim() !== url) return;
+  if (r.ok && r.data?.check) {
+    rememberCheck(url, r.data.check);
+    showProbe(url, r.data.check);
+  } else if (r.data?.field === 'webAppUrl' && r.data.error) {
+    setMsg(el.urlMsg, el.url, r.data.error, 'error');
+  } else {
+    setMsg(el.urlMsg, el.url, '', null);                    // программа не отвечает — это видно в карточке
+  }
+}
+
+function submitLabel() {
+  const url = el.url.value.trim();
+  return url && url === confirmUrl ? 'Всё равно сохранить и запустить' : 'Проверить и запустить';
+}
+
+function updateSubmitLabel() {
+  if (!busy) el.submitLabel.textContent = submitLabel();
 }
 
 /** Из скопированного текста (хоть всего сообщения BotFather) оставить только токен. */
@@ -281,6 +371,7 @@ function renderOffline() {
   el.facts.hidden = true;
   showAlert(el.error, '');
   showAlert(el.warning, '');
+  showAlert(el.webWarning, '');
   for (const b of [el.btnStart, el.btnStop, el.btnWebhook, el.btnReplace, el.btnEditUrl, el.btnForget]) b.hidden = true;
   if (lastState !== 'offline') announce('Программа Cube Coach не отвечает.');
   lastState = 'offline';
@@ -316,7 +407,19 @@ function renderStatus(s) {
     el.factToken.textContent = s.tokenHint ? `сохранён, заканчивается на ${s.tokenHint.replace('…', '')}` : 'сохранён';
     el.factApp.replaceChildren();
     if (s.webAppUrl) {
-      el.factApp.textContent = s.webAppUrl;
+      el.factApp.append(document.createTextNode(s.webAppUrl));
+      const note = document.createElement('span');
+      note.className = 'fact-note';
+      if (s.webAppCheck?.ok) {
+        note.textContent = 'Тренажёр открывается ✓';
+        note.classList.add('is-ok');
+      } else if (s.webAppCheck) {
+        note.textContent = 'Тренажёр по этому адресу не открывается';
+        note.classList.add('is-warn');
+      } else if (s.webAppChecking) {
+        note.textContent = 'Проверяю, открывается ли тренажёр…';
+      }
+      if (note.textContent) el.factApp.append(note);
     } else {
       el.factApp.textContent = 'не указан — бот отвечает, но кнопки тренажёра в Telegram нет';
     }
@@ -324,6 +427,13 @@ function renderStatus(s) {
 
   showAlert(el.error, s.lastError || '');
   showAlert(el.warning, s.state !== 'error' ? (s.warning || '') : '');
+  showAlert(el.webWarning, s.configured && s.webAppUrl ? (s.webAppWarning || '') : '');
+  if (s.configured && s.webAppUrl && s.webAppCheck) rememberCheck(s.webAppUrl, s.webAppCheck);
+  const webKind = s.configured && s.webAppCheck ? (s.webAppCheck.ok ? 'ok' : 'bad') : '';
+  if (webKind && lastWebKind && webKind !== lastWebKind) {
+    announce(webKind === 'ok' ? 'Тренажёр по адресу Mini App открывается.' : 'Тренажёр по адресу Mini App не открывается.');
+  }
+  lastWebKind = webKind;
 
   // Кнопки. Главное действие — первым и синим: при конфликте «Отключить webhook»,
   // при отозванном токене «Заменить токен», иначе «Запустить».
@@ -357,10 +467,15 @@ function renderStatus(s) {
     el.token.placeholder = '123456789:AA…';
   }
   if (!urlDirty && document.activeElement !== el.url) {
-    el.url.value = s.webAppUrl || s.suggestedWebAppUrl || '';
-    if (!s.webAppUrl && s.suggestedWebAppUrl) {
-      setMsg(el.urlMsg, el.url, 'Подставили адрес вашего GitHub Pages — проверьте и оставьте как есть.', 'ok');
-    }
+    const value = s.webAppUrl || s.suggestedWebAppUrl || '';
+    suggestedUrl = !s.webAppUrl && s.suggestedWebAppUrl ? s.suggestedWebAppUrl : '';
+    el.url.value = value;
+    // Подставленный адрес — не обещание: сразу проверяем, открывается ли там тренажёр.
+    const known = value ? knownCheck(value) : null;
+    if (known) showProbe(value, known);
+    else if (value && showForm) probeUrl(value);
+    else if (!value) setMsg(el.urlMsg, el.url, '', null);
+    updateSubmitLabel();
   }
 
   if (state !== lastState) {
@@ -414,7 +529,7 @@ function setBusy(on, button, label) {
     button.classList.toggle('is-busy', on);
     button.setAttribute('aria-busy', on ? 'true' : 'false');
   }
-  if (button === el.submit) el.submitLabel.textContent = on ? (label || 'Проверяю…') : 'Проверить и запустить';
+  if (button === el.submit) el.submitLabel.textContent = on ? (label || 'Проверяю…') : submitLabel();
 }
 
 async function runAction(button, path, busyText) {
@@ -449,6 +564,9 @@ function openForm(focus) {
 function closeForm() {
   formOpen = false;
   urlDirty = false;
+  confirmUrl = '';
+  probeSeq += 1;
+  probing = '';
   el.token.value = '';
   setTokenVisible(false);
   setMsg(el.tokenMsg, el.token, '', null);
@@ -474,8 +592,18 @@ async function submitForm(event) {
     el.url.focus();
     return;
   }
-  setBusy(true, el.submit, 'Проверяю токен в Telegram…');
-  const r = await api('/api/setup', { token: el.token.value.trim(), webAppUrl: el.url.value.trim() });
+  const url = el.url.value.trim();
+  // Предупреждение «тренажёр не открывается» владелец уже видел — сохраняем без повторной проверки.
+  const allowUnreachable = Boolean(url) && url === confirmUrl;
+  probeSeq += 1;                                             // поздний ответ проверки поля не перетрёт итог
+  probing = '';
+  if (el.urlMsg.classList.contains('is-pending')) setMsg(el.urlMsg, el.url, '', null);
+  setBusy(true, el.submit, url && !allowUnreachable ? 'Проверяю токен и адрес…' : 'Проверяю токен в Telegram…');
+  const r = await api('/api/setup', {
+    token: el.token.value.trim(),
+    webAppUrl: url,
+    ...(allowUnreachable ? { allowUnreachable: true } : {}),
+  });
   setBusy(false, el.submit);
   if (r.offline) {
     showAlert(el.formError, OFFLINE_TEXT);
@@ -488,6 +616,7 @@ async function submitForm(event) {
     setMsg(el.urlMsg, el.url, '', null);
     formOpen = false;
     urlDirty = false;
+    confirmUrl = '';
     lastKey = '';
     renderStatus(r.data);
     const name = r.data.bot?.username ? ` @${r.data.bot.username}` : '';
@@ -497,6 +626,19 @@ async function submitForm(event) {
     return;
   }
   const message = r.data?.error || 'Не получилось. Попробуйте ещё раз.';
+  if (r.data?.unreachable) {
+    // Токен подошёл, но тренажёр по адресу не открывается: ничего не сохранено, решает владелец.
+    if (r.data.webAppCheck) {
+      rememberCheck(url, r.data.webAppCheck);
+      showProbe(url, r.data.webAppCheck);
+    } else {
+      setMsg(el.urlMsg, el.url, message, 'warn');
+      confirmUrl = url;
+      updateSubmitLabel();
+    }
+    el.url.focus();
+    return;
+  }
   if (r.data?.field === 'token') {
     setMsg(el.tokenMsg, el.token, message, 'error');
     el.token.focus();
@@ -574,7 +716,7 @@ function init() {
     checkUrlLive();
   });
   el.url.addEventListener('blur', () => afterPointer(() => {
-    if (document.activeElement !== el.url) checkUrlLive({ strict: true });
+    if (document.activeElement !== el.url) checkUrlLive({ strict: true, probe: true });
   }));
 
   el.form.addEventListener('submit', submitForm);

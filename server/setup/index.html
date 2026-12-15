@@ -43,6 +43,7 @@
 
       <div id="status-error" class="alert alert-error" hidden></div>
       <div id="status-warning" class="alert alert-warn" hidden></div>
+      <div id="status-webapp" class="alert alert-warn" hidden></div>
 
       <div class="actions" id="status-actions">
         <button type="button" class="btn btn-primary" id="btn-start" hidden>Запустить</button>
@@ -107,7 +108,7 @@
           <span class="step-num" aria-hidden="true">3</span>
           <div class="step-body">
             <h3><label for="webapp-url">Ссылка на Mini App</label> <span class="optional">— можно позже</span></h3>
-            <p id="url-help">Mini App — это сам тренажёр, который открывается внутри Telegram. Telegram открывает такие приложения только по адресу <code>https://</code>, чтобы всё шло по защищённому соединению. Подойдёт бесплатный GitHub Pages: <code>https://&lt;имя&gt;.github.io/cube-coach-bot/</code></p>
+            <p id="url-help">Mini App — это сам тренажёр, который открывается внутри Telegram. Telegram открывает такие приложения только по адресу <code>https://</code>, чтобы всё шло по защищённому соединению. Подойдёт бесплатный GitHub Pages: <code>https://&lt;имя&gt;.github.io/cube-coach-bot/</code>. Перед сохранением проверим, что тренажёр по этому адресу открывается.</p>
             <input id="webapp-url" type="url" inputmode="url"
                    placeholder="https://имя.github.io/cube-coach-bot/"
                    autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"

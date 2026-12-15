@@ -303,10 +303,10 @@ test('lessons are plain data: JSON round-trip keeps them intact', () => {
   }
 });
 
-test('numbers promised in the intro match the method: 8 steps, 7 formulas, 8 items on the path', () => {
+test('numbers promised in the intro match the method: 8 stages, 7 formulas, 8 items on the path', () => {
   const intro = LESSON_BY_ID.intro.blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n\n');
   assert.equal(STAGE_IDS.length, 8);
-  assert.match(intro, /восемь простых шагов/);
+  assert.match(intro, /восемь простых этапов/);
   assert.equal(ALGORITHMS.length, 7);
   assert.match(intro, /семь коротких формул/);
   const path = intro.split(/\n\s*\n/).find((p, k, all) => k > 0 && /Весь путь/.test(all[k - 1]));

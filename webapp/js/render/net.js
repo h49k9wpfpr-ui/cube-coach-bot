@@ -4,12 +4,13 @@
 //     [L]  [F]  [R]  [B]
 //          [D]
 //
-//   const net = new CubeNet(container, { state, editable, onTap, labels, highlight });
+//   const net = new CubeNet(container, { state, editable, onTap, labels, highlight, unknownMark });
 //   net.setState(s); net.setHighlight([5, 10], 'error'); net.setLabels(true); net.destroy();
 //
 // Каждая наклейка — кнопка с понятной подписью («Верх, ряд 1, клетка 2: белый»); нажатие
 // на любую наклейку вызывает onTap(index) — что делать, решает экран. Символы, которых нет
-// в палитре (например «.» или «?»), показываются серыми клетками «не задан».
+// в палитре (например «.» или «?»), показываются серыми клетками «не задан» со знаком «?»
+// (и без подписей цветов; unknownMark: false — без знака).
 // Модуль не трогает DOM при импорте (stickerLabel и NET_LAYOUT доступны в Node).
 
 import { SOLVED, FACES } from '../cube/model.js';
@@ -56,7 +57,7 @@ const CSS = `
 .net-label{display:none;position:absolute;left:0;top:0;right:0;bottom:0;align-items:center;justify-content:center;
   font:800 var(--net-font,12px)/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;pointer-events:none}
 .net-dark .net-label{color:#fff}
-.net-labels .net-label{display:flex}
+.net-labels .net-label,.net-qmark .net-unknown .net-label{display:flex}
 .net-center::before{content:"";position:absolute;left:50%;top:50%;width:22%;height:22%;margin:-11% 0 0 -11%;
   border-radius:50%;background:rgba(0,0,0,.28);box-shadow:0 0 0 1.5px rgba(255,255,255,.35);pointer-events:none}
 .net-labels .net-center::before{left:auto;top:7%;right:7%;margin:0;width:16%;height:16%}
@@ -65,6 +66,8 @@ const CSS = `
 .net-error::after{content:"";position:absolute;left:-1.5px;top:-1.5px;right:-1.5px;bottom:-1.5px;border-radius:inherit;pointer-events:none;
   box-shadow:0 0 0 1.5px #fff,0 0 0 4px var(--net-error,#ff3b30),0 0 10px 3px rgba(255,59,48,.5);
   animation:net-pulse .9s ease-in-out infinite alternate}
+/* Клетка и «в рамке», и с ошибкой: рамка акцента снаружи, красное кольцо — внутри (видно оба). */
+.net-focus.net-error::after{left:0;top:0;right:0;bottom:0;box-shadow:inset 0 0 0 1.5px #fff,inset 0 0 0 3.5px var(--net-error,#ff3b30)}
 @keyframes net-pulse{from{opacity:.6}to{opacity:1}}
 @media (prefers-reduced-motion:reduce){.net-error::after{animation:none}.net-sticker{transition:none}}
 `;
@@ -90,7 +93,7 @@ export class CubeNet {
   constructor(container, opts = {}) {
     if (!container) throw new Error('CubeNet: нужен контейнер');
     const {
-      state = SOLVED, editable = false, onTap = null, labels = false, highlight = [],
+      state = SOLVED, editable = false, onTap = null, labels = false, highlight = [], unknownMark = true,
     } = opts;
     this.container = container;
     this.doc = container.ownerDocument || document;
@@ -102,6 +105,7 @@ export class CubeNet {
     this._destroyed = false;
     injectStyle(this.doc);
     this._build();
+    this._root.classList.toggle('net-qmark', unknownMark !== false);
     this.setLabels(labels);
     this._paint();
     if (Array.isArray(highlight)) this.setHighlight(highlight, 'error');

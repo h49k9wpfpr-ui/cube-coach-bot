@@ -2,17 +2,26 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <!-- Масштаб не запрещаем: текст можно увеличить двумя пальцами. Случайное увеличение
+       двойным касанием выключено в стилях (touch-action), кубики жесты забирают сами. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#ffffff">
+  <!-- Постоянная метка тренажёра: по ней окно настройки бота узнаёт его по адресу Mini App,
+       даже если заголовок страницы когда-нибудь поменяется (server/webapp-check.js). -->
+  <meta name="application-name" content="cube-coach">
   <title>Кубик: учимся собирать</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="css/app.css">
-  <!-- Скрипт самого Telegram: даёт тему, кнопку «Назад», вибрацию и облачное хранилище. -->
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="preconnect" href="https://telegram.org">
+  <link rel="modulepreload" href="js/app.js">
+  <link rel="modulepreload" href="js/core/telegram.js">
+  <link rel="modulepreload" href="js/core/router.js">
+  <link rel="modulepreload" href="js/core/ui.js">
+  <link rel="modulepreload" href="js/core/storage.js">
 </head>
 <body>
-  <div id="app" class="app" aria-live="polite">
+  <div id="app" class="app">
     <header class="topbar" id="topbar">
       <button class="topbar-back" id="topbar-back" type="button" aria-label="Назад" hidden></button>
       <h1 class="topbar-title" id="topbar-title">Кубик</h1>
@@ -26,7 +35,38 @@
     </main>
     <nav class="tabbar" id="tabbar" aria-label="Разделы"></nav>
   </div>
+  <!-- Короткие сообщения для экранного диктора (тосты, название нового экрана). -->
+  <div id="app-status" class="visually-hidden" role="status" aria-live="polite"></div>
   <noscript>Для работы приложения нужен JavaScript.</noscript>
-  <script type="module" src="js/app.js"></script>
+  <!-- Скрипт самого Telegram даёт тему, кнопку «Назад», вибрацию и облачное хранилище. Он
+       грузится после страницы: «Загружаем…» видно сразу, даже если telegram.org отвечает
+       медленно. Приложение стартует, когда скрипт загрузился, не загрузился или через 4 с
+       (тогда — без функций Telegram, как в обычном браузере). window.__appBoot — промис
+       «приложение запущено» (для проверок в браузере). -->
+  <script>
+    (function () {
+      var started = false;
+      var booted;
+      window.__appBoot = new Promise(function (resolve) { booted = resolve; });
+      function startApp() {
+        if (started) return;
+        started = true;
+        var app = document.createElement('script');
+        app.type = 'module';
+        app.src = 'js/app.js';
+        app.onload = app.onerror = function () { booted(); };
+        document.body.appendChild(app);
+      }
+      function loadTelegram() {
+        var sdk = document.createElement('script');
+        sdk.src = 'https://telegram.org/js/telegram-web-app.js';
+        sdk.onload = sdk.onerror = startApp;
+        document.head.appendChild(sdk);
+        setTimeout(startApp, 4000);
+      }
+      if (document.readyState === 'complete') loadTelegram();
+      else window.addEventListener('load', loadTelegram);
+    })();
+  </script>
 </body>
 </html>

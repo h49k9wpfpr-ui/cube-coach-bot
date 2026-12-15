@@ -4,9 +4,10 @@
 //   makePlan(mode, state, fastMoves?) → { ok, error?, mode, state, steps, offsets, total, frames }
 //   pickInput({ sessionCube, query, saved, savedCube }) → { state, source, mode, saved } | null
 //   partInfo(step, moveIndex), focusText(step), moveWords(move), holdOf(state), formatDuration(ms)
+//   leadRotations(step), orientLike(state, ref), orientWords(step)
 
 import { solveBeginner, STAGES } from '../cube/solver-beginner.js';
-import { applyMoves, CENTERS, isSolved } from '../cube/model.js';
+import { applyMoves, CENTERS, isSolved, isRotation } from '../cube/model.js';
 import { compoundColorName, pieceName, COLOR_INFO } from '../cube/colors.js';
 import { NOTATION, LESSONS, LESSON_BY_ID, trackHighlight } from '../content/lessons.js';
 import { plural } from '../core/ui.js';
@@ -58,6 +59,44 @@ export function holdOf(state) {
 
 export function colorWord(c) {
   return (COLOR_INFO[c] && COLOR_INFO[c].m) || '';
+}
+
+/**
+ * Сколько поворотов всего кубика (x, y, z) в начале шага. О них говорит карточка «как
+ * держать» («Теперь к себе синий»), поэтому в «Попробую сам» картинку рисуем уже после них.
+ */
+export function leadRotations(step) {
+  const moves = (step && Array.isArray(step.moves)) ? step.moves : [];
+  let k = 0;
+  while (k < moves.length && isRotation(moves[k])) k += 1;
+  return k;
+}
+
+/** Все 24 положения кубика в руках: какой гранью вверх (6) × какой к себе (4). */
+const HOLDS = [[], ['x'], ['x2'], ["x'"], ['z'], ["z'"]]
+  .flatMap((a) => [[], ['y'], ['y2'], ["y'"]].map((b) => [...a, ...b]));
+
+/**
+ * Тот же кубик, повёрнутый целиком так, чтобы центры стояли как у ref (так его вводили:
+ * обычно белый сверху, зелёный к себе). null — у ref другие центры (другой кубик).
+ */
+export function orientLike(state, ref) {
+  if (typeof state !== 'string' || typeof ref !== 'string') return null;
+  const centers = Object.values(CENTERS);
+  for (const rot of HOLDS) {
+    const s = applyMoves(state, rot);
+    if (centers.every((i) => s[i] === ref[i])) return s;
+  }
+  return null;
+}
+
+/**
+ * Ход шага «как держать кубик» словами. Шаг первый, и как человек держит кубик после ввода,
+ * неизвестно, поэтому говорим, каким кубик должен стать, а не «поверните на пол-оборота».
+ */
+export function orientWords(step) {
+  const hold = (step && step.hold) || {};
+  return `Как держали раньше — неважно: сверху ${colorWord(hold.U)} центр, к себе ${colorWord(hold.F)}.`;
 }
 
 function fastStep(state, moves) {
@@ -173,16 +212,21 @@ function cleanSession(raw) {
  * Что собираем. ?resume=1 (карточка «Продолжить сборку») — всегда сохранённая сборка в её
  * режиме, даже если в этом запуске уже вводили другой кубик. Иначе: кубик с экрана ввода
  * (ctx.session.cube) → последний сохранённый кубик (loadCube). Если для того же кубика и
- * режима есть сохранённая сборка — saved, с неё продолжаем.
+ * режима есть сохранённая сборка — saved, с неё продолжаем. ctx.session.cube с resumeOf
+ * (картинку для правки открыл сам помощник, а человек вернулся без нового ввода) — та
+ * сохранённая сборка, чей кубик resumeOf.
  */
 export function pickInput({ sessionCube, query = {}, saved, savedCube }) {
   const s = cleanSession(saved);
   const wanted = query.mode === 'fast' ? 'fast' : 'learn';
   const same = (state, mode) => (s && s.state === state && s.mode === mode ? s : null);
-  if (query.resume && s) {
-    const mode = s.mode === 'fast' ? 'fast' : 'learn';
-    return { state: s.state, source: typeof s.source === 'string' ? s.source : 'saved', mode, saved: s, from: 'resume' };
-  }
+  const resume = () => ({
+    state: s.state, source: typeof s.source === 'string' ? s.source : 'saved', mode: s.mode === 'fast' ? 'fast' : 'learn', saved: s, from: 'resume',
+  });
+  if (query.resume && s) return resume();
+  // Картинку для правки (ручной ввод) открыл сам помощник — sessionCube.resumeOf. Пока
+  // человек не ввёл кубик заново (ввод заменит ctx.session.cube), это та же сборка.
+  if (sessionCube && s && !s.finished && typeof sessionCube.resumeOf === 'string' && sessionCube.resumeOf === s.state) return resume();
   if (sessionCube && typeof sessionCube.state === 'string') {
     const state = sessionCube.state;
     return { state, source: sessionCube.source || 'input', mode: wanted, saved: same(state, wanted), from: 'session' };
