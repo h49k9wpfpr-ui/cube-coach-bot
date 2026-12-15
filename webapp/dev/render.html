@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Рендер кубика — страница разработчика</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f4f5f8; --card: #fff; --text: #15171a; --hint: #7c828c; --accent: #2f7cf6; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0f1013; --card: #1b1d22; --text: #f1f2f4; --hint: #8d929c; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 12px; display: grid; gap: 12px; }
+  @media (min-width: 860px) { main { grid-template-columns: 420px 1fr; align-items: start; } }
+  h1 { font-size: 18px; margin: 4px 0 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--hint); margin: 0 0 8px; }
+  .card { background: var(--card); border-radius: 16px; padding: 12px; }
+  #cube { width: 100%; max-width: 420px; margin: 0 auto; }
+  .moves { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+  .moves button, .row button, .palette button {
+    font: 600 15px/1 ui-monospace, Menlo, monospace; padding: 10px 0; border-radius: 10px; border: 0;
+    background: rgba(127,127,127,.14); color: var(--text); cursor: pointer; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .row button { padding: 10px 12px; font-family: inherit; }
+  .row button.on, .palette button.on { outline: 3px solid var(--accent); outline-offset: 1px; }
+  .palette { display: flex; gap: 8px; margin: 8px 0; }
+  .palette button { width: 38px; height: 38px; padding: 0; box-shadow: inset 0 0 0 1px rgba(0,0,0,.2); }
+  .mono { font: 12px/1.4 ui-monospace, Menlo, monospace; word-break: break-all; color: var(--hint); }
+  label { display: inline-flex; gap: 6px; align-items: center; }
+</style>
+</head>
+<body>
+<main>
+  <div class="stack">
+    <h1>3D-кубик и развёртка</h1>
+    <p class="mono">Страница разработчика: все ходы, стрелки, подсветка, подписи, редактирование.</p>
+    <div class="card"><div id="cube"></div></div>
+    <p class="mono" id="status">Готово.</p>
+  </div>
+  <div style="display:grid;gap:12px">
+    <section class="card">
+      <h2>Ходы</h2>
+      <div class="row" role="radiogroup" aria-label="Что делает кнопка хода">
+        <button type="button" id="mode-play" class="on">Крутить</button>
+        <button type="button" id="mode-arrow">Показать стрелку</button>
+      </div>
+      <div class="moves" id="moves" style="margin-top:8px"></div>
+      <div class="row">
+        <button type="button" id="scramble">Перемешать (20)</button>
+        <button type="button" id="solve">Собрать сразу</button>
+        <button type="button" id="stop">Стоп</button>
+        <button type="button" id="noarrow">Убрать стрелку</button>
+      </div>
+      <div class="row">
+        <button type="button" id="labels">Подписи цветов</button>
+        <button type="button" id="hl">Подсветить угол</button>
+        <button type="button" id="view">Сбросить вид</button>
+        <label>Скорость <input id="speed" type="range" min="80" max="900" step="20" value="280"></label>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Развёртка (нажмите цвет, затем наклейку)</h2>
+      <div class="palette" id="palette"></div>
+      <div id="net"></div>
+      <div class="row">
+        <button type="button" id="net-err">Показать ошибку</button>
+        <button type="button" id="net-focus">Фокус</button>
+        <button type="button" id="net-clear">Снять подсветку</button>
+      </div>
+      <p class="mono" id="state"></p>
+    </section>
+  </div>
+</main>
+<script type="module">
+  import { Cube3D } from '../js/render/cube3d.js';
+  import { CubeNet } from '../js/render/net.js';
+  import * as model from '../js/cube/model.js';
+  import { COLOR_INFO } from '../js/cube/colors.js';
+
+  const $ = (id) => document.getElementById(id);
+  let mode = 'play';
+  let paint = 'w';
+  let labels = false;
+  const status = (t) => { $('status').textContent = t; };
+  const taps = [];
+
+  const cube = new Cube3D($('cube'), {
+    onStickerTap: (i) => {
+      taps.push(['cube', i]);
+      setSticker(i, paint);
+      status(`Нажата наклейка ${i} на 3D-кубике`);
+    },
+  });
+  const net = new CubeNet($('net'), {
+    editable: true,
+    onTap: (i) => {
+      taps.push(['net', i]);
+      setSticker(i, paint);
+      status(`Нажата наклейка ${i} на развёртке`);
+    },
+  });
+
+  function sync() {
+    net.setState(cube.state);
+    $('state').textContent = cube.state + (model.isSolved(cube.state) ? ' — собран' : '');
+  }
+  function setSticker(i, c) {
+    const s = cube.state;
+    cube.setState(s.slice(0, i) + c + s.slice(i + 1));
+    sync();
+  }
+
+  const bases = ['U', 'R', 'F', 'D', 'L', 'B', 'M', 'E', 'S', 'x', 'y', 'z', 'u', 'r', 'f', 'd', 'l', 'b'];
+  for (const b of bases) {
+    for (const m of [b, b + "'", b + '2']) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = m;
+      btn.dataset.move = m;
+      btn.addEventListener('click', async () => {
+        if (mode === 'arrow') { cube.showArrow(m); status(`Стрелка: ${m}`); return; }
+        cube.showArrow(null);
+        await cube.play(m);
+        sync();
+      });
+      $('moves').appendChild(btn);
+    }
+  }
+  for (const c of model.COLORS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.style.background = COLOR_INFO[c].hex;
+    btn.setAttribute('aria-label', 'Цвет: ' + COLOR_INFO[c].m);
+    btn.className = c === paint ? 'on' : '';
+    btn.addEventListener('click', () => {
+      paint = c;
+      for (const x of $('palette').children) x.classList.toggle('on', x === btn);
+    });
+    $('palette').appendChild(btn);
+  }
+  $('mode-play').onclick = () => { mode = 'play'; $('mode-play').classList.add('on'); $('mode-arrow').classList.remove('on'); };
+  $('mode-arrow').onclick = () => { mode = 'arrow'; $('mode-arrow').classList.add('on'); $('mode-play').classList.remove('on'); };
+  $('scramble').onclick = async () => {
+    const moves = model.randomScramble(20);
+    status('Скрамбл: ' + moves.join(' '));
+    await cube.playMoves(moves, { duration: 120, onMove: () => {} });
+    sync();
+  };
+  $('solve').onclick = () => { cube.setState(model.SOLVED); sync(); };
+  $('stop').onclick = () => { cube.stop(); sync(); };
+  $('noarrow').onclick = () => cube.showArrow(null);
+  $('labels').onclick = () => {
+    labels = !labels;
+    cube.setLabels(labels);
+    net.setLabels(labels);
+    $('labels').classList.toggle('on', labels);
+  };
+  let hlOn = false;
+  $('hl').onclick = () => {
+    hlOn = !hlOn;
+    if (hlOn) cube.highlight(model.CORNERS[0]); else cube.clearHighlight();
+    $('hl').classList.toggle('on', hlOn);
+  };
+  $('view').onclick = () => cube.resetView();
+  $('speed').oninput = (e) => cube.setSpeed(Number(e.target.value));
+  $('net-err').onclick = () => net.setHighlight(model.EDGES[1], 'error');
+  $('net-focus').onclick = () => net.setHighlight([22], 'focus');
+  $('net-clear').onclick = () => net.clearHighlight();
+  sync();
+
+  window.__dev = { cube, net, model, COLOR_INFO, taps, sync, ready: true };
+</script>
+</body>
+</html>

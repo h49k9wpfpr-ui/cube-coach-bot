@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#ffffff">
+  <title>Кубик: учимся собирать</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/app.css">
+  <!-- Скрипт самого Telegram: даёт тему, кнопку «Назад», вибрацию и облачное хранилище. -->
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <div id="app" class="app" aria-live="polite">
+    <header class="topbar" id="topbar">
+      <button class="topbar-back" id="topbar-back" type="button" aria-label="Назад" hidden></button>
+      <h1 class="topbar-title" id="topbar-title">Кубик</h1>
+      <div class="topbar-actions" id="topbar-actions"></div>
+    </header>
+    <main class="screen" id="screen" tabindex="-1">
+      <div class="boot">
+        <div class="boot-cube" aria-hidden="true"></div>
+        <p>Загружаем…</p>
+      </div>
+    </main>
+    <nav class="tabbar" id="tabbar" aria-label="Разделы"></nav>
+  </div>
+  <noscript>Для работы приложения нужен JavaScript.</noscript>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
